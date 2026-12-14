@@ -328,6 +328,7 @@ namespace LogicReinc.BlendFarm.Server
             };
             foreach (string arg in StripUpdaterArgs(args?.ToArray() ?? new string[0]))
                 psi.ArgumentList.Add(arg);
+            BackgroundMode.ApplyTo(psi);
             psi.ArgumentList.Add(AfterUpdateArg);
             psi.ArgumentList.Add(Environment.ProcessId.ToString());
             Process.Start(psi);

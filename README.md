@@ -82,6 +82,13 @@ The node reconnects by itself whenever the main computer or the network comes ba
 
 Only the **main computer** has to accept connections (TCP `15001`). If BlendFarm there was ever allowed through the firewall, that already covers it; otherwise run `Allow BlendFarm through Firewall.bat` there once. To switch a node back to normal mode, run it once with `--connect-to off`.
 
+#### Running a render node in the background / at login
+
+- **`Run in background.bat`** starts the server with no window and nothing in the taskbar. Its messages go to `BlendFarmServer.log` in the same folder. Run the file again to stop it.
+- **`Start with Windows.bat`** makes the server start in the background every time you log in to Windows (it adds a shortcut to your Startup folder, so no admin is needed). Run it again to turn that off.
+
+Set the node up first (for example with `Connect to main PC.bat`): the background server uses the saved settings. It starts when you **log in**, not before, because starting before login needs admin rights. Only one server runs per folder; `Update BlendFarm Server.bat` stops a background server, updates it and starts it again in the background. On any OS you can also start it with `--background`.
+
 If Windows SmartScreen warns about an unknown app, click **More info → Run anyway**.
 
 ### Linux

@@ -38,6 +38,12 @@ namespace LogicReinc.BlendFarm.Server
 
         static void Main(string[] args)
         {
+            //"--background": start a windowless copy of this server and exit
+            if (BackgroundMode.TryDetach(args))
+                return;
+            //The windowless copy writes to BlendFarmServer.log instead of a console
+            if (BackgroundMode.IsChild(args))
+                BackgroundMode.StartLogging();
             StartIntercepting();
             //Waits for the old process after a self-update and removes its leftover files
             bool updateRequested = args.Contains(AppUpdater.UpdateArg);
@@ -50,6 +56,15 @@ namespace LogicReinc.BlendFarm.Server
                 return;
             args = AppUpdater.HandleStartup(args);
             Console.WriteLine($"BlendFarm Server v{FormatVersion(AppUpdater.CurrentVersion(typeof(Program).Assembly))}");
+            //One server per folder: a Startup shortcut and a manual start must not both run
+            if (!updateRequested && !BackgroundMode.TryClaimSingleInstance())
+            {
+                Console.WriteLine("BlendFarm Server is already running from this folder (maybe in the background).");
+                Console.WriteLine("To stop the background one, double-click \"Run in background.bat\" and answer y.");
+                if (!BackgroundMode.IsBackground)
+                    Thread.Sleep(8000);
+                return;
+            }
             if (updateRequested)
             {
                 RunUpdate(args);

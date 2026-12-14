@@ -38,6 +38,9 @@ foreach ($rid in $Runtimes) {
                 Copy-Item (Join-Path $root "packaging\windows\Update BlendFarm Server.bat") $stage
                 # No-admin mode: the node connects out to the main PC
                 Copy-Item (Join-Path $root "packaging\windows\Connect to main PC.bat") $stage
+                # Hidden server and autostart at login (no admin)
+                Copy-Item (Join-Path $root "packaging\windows\Run in background.bat") $stage
+                Copy-Item (Join-Path $root "packaging\windows\Start with Windows.bat") $stage
             }
         }
 

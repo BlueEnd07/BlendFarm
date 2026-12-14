@@ -106,6 +106,7 @@ namespace LogicReinc.BlendFarm.Server
                     psi.ArgumentList.Add(arg);
                 psi.ArgumentList.Add(AppUpdater.AfterUpdateArg);
                 psi.ArgumentList.Add(Environment.ProcessId.ToString());
+                BackgroundMode.ApplyTo(psi);
                 Process.Start(psi);
                 return true;
             }
