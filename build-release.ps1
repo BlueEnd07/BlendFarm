@@ -29,8 +29,12 @@ foreach ($rid in $Runtimes) {
         if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed for $($app.Project) $rid" }
 
         Get-ChildItem $stage -Filter *.pdb | Remove-Item -Force
-        if ($rid -like "win-*" -and $app.Name -eq "BlendFarm-Server") {
+        if ($rid -like "win-*") {
+            # One-time firewall setup for this folder; updates then install in place and keep the rule
             Copy-Item (Join-Path $root "packaging\windows\Allow BlendFarm through Firewall.bat") $stage
+            if ($app.Name -eq "BlendFarm-Server") {
+                Copy-Item (Join-Path $root "packaging\windows\Update BlendFarm Server.bat") $stage
+            }
         }
 
         if ($rid -like "win-*") {

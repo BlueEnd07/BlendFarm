@@ -1,20 +1,41 @@
 @echo off
-rem Opens the BlendFarm ports in Windows Firewall, once per computer.
-rem The rules are for the ports, not for one exe, so future BlendFarm versions
-rem in any folder work without asking for an admin password again.
+rem Run once per computer, from the folder you keep BlendFarm in.
+rem
+rem 1. Removes every old BlendFarm firewall rule. Windows makes one per folder BlendFarm was
+rem    ever started from, and the "Block" ones (from a cancelled prompt) override any "Allow".
+rem 2. Allows the BlendFarm exes in THIS folder, plus the BlendFarm ports for any folder.
+rem
+rem After this, update with the "Updates" button in BlendFarm or "Update BlendFarm Server.bat".
+rem Updates install into this same folder, so the exe keeps its path and Windows never asks again.
 
 net session >nul 2>&1
 if %errorlevel% neq 0 (
-    echo Asking for admin rights to add the firewall rules...
+    echo Asking for admin rights to set up the firewall rules...
     powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -Verb RunAs"
     exit /b
 )
 
-netsh advfirewall firewall delete rule name="BlendFarm Server" >nul 2>&1
-netsh advfirewall firewall delete rule name="BlendFarm Discovery" >nul 2>&1
-netsh advfirewall firewall add rule name="BlendFarm Server" dir=in action=allow protocol=TCP localport=15000
-netsh advfirewall firewall add rule name="BlendFarm Discovery" dir=in action=allow protocol=UDP localport=16342
+set "BF_DIR=%~dp0"
+powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+  "$dir = $env:BF_DIR.TrimEnd('\');" ^
+  "$tcp = 15000; $udp = 16342;" ^
+  "$settings = Join-Path $dir 'ServerSettings';" ^
+  "if (Test-Path $settings) { try { $s = Get-Content $settings -Raw | ConvertFrom-Json; if ($s.Port) { $tcp = $s.Port }; if ($s.BroadcastPort -gt 0) { $udp = $s.BroadcastPort } } catch {} }" ^
+  "$old = @(Get-NetFirewallApplicationFilter | Where-Object { $_.Program -match '\\logicreinc\.blendfarm(\.server)?\.exe$' } | Get-NetFirewallRule) + @(Get-NetFirewallRule -DisplayName 'BlendFarm*' -ErrorAction SilentlyContinue);" ^
+  "$old = @($old | Sort-Object Name -Unique);" ^
+  "Write-Host ('Removing ' + $old.Count + ' old BlendFarm firewall rules...');" ^
+  "if ($old.Count) { $old | Remove-NetFirewallRule };" ^
+  "foreach ($exe in 'LogicReinc.BlendFarm.exe','LogicReinc.BlendFarm.Server.exe') {" ^
+  "  $path = Join-Path $dir $exe;" ^
+  "  if (Test-Path $path) {" ^
+  "    New-NetFirewallRule -DisplayName ('BlendFarm - ' + $exe) -Direction Inbound -Action Allow -Program $path -Profile Any | Out-Null;" ^
+  "    Write-Host ('Allowed ' + $path);" ^
+  "  }" ^
+  "}" ^
+  "New-NetFirewallRule -DisplayName 'BlendFarm Server port' -Direction Inbound -Action Allow -Protocol TCP -LocalPort $tcp -Profile Any | Out-Null;" ^
+  "New-NetFirewallRule -DisplayName 'BlendFarm Discovery port' -Direction Inbound -Action Allow -Protocol UDP -LocalPort $udp -Profile Any | Out-Null;" ^
+  "Write-Host ('Allowed TCP ' + $tcp + ' and UDP ' + $udp + ' for BlendFarm.')"
 
 echo.
-echo Done. Other computers can now reach BlendFarm on this one (TCP 15000, UDP 16342).
+echo Done. Keep BlendFarm in this folder and use the Updates button to update it.
 pause

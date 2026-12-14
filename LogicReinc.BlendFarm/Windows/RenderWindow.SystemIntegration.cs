@@ -38,6 +38,7 @@ namespace LogicReinc.BlendFarm.Windows
             _keepAwakeTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
             _keepAwakeTimer.Tick += (_, __) => UpdateKeepAwake();
             _keepAwakeTimer.Start();
+            CheckForUpdatesOnStartup();
             Closed += (_, __) =>
             {
                 _keepAwakeTimer?.Stop();

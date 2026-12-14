@@ -9,6 +9,9 @@ namespace LogicReinc.BlendFarm
 {
     class Program
     {
+        /// <summary>Arguments the app was started with, reused when it restarts after an update.</summary>
+        public static string[] StartupArgs { get; private set; } = new string[0];
+
         public static Stream GetIconStream()
         {
             MemoryStream str = new MemoryStream();
@@ -27,6 +30,12 @@ namespace LogicReinc.BlendFarm
         // yet and stuff might break.
         public static void Main(string[] args)
         {
+            //Not allowed through the firewall here, but another BlendFarm folder is: run from there instead
+            if (FirewallReuse.TryRelocate(args, Console.WriteLine))
+                return;
+            //After a self-update: wait for the old instance to exit (frees the ports) and remove its leftover files
+            args = AppUpdater.HandleStartup(args);
+            StartupArgs = args;
             Console.WriteLine($"LogicReinc.BlendFarm v{typeof(Program).Assembly.GetName().Version.ToString()}");
             //Relative data paths (settings, caches, blender versions) live next to the executable
             AppPaths.UseApplicationDirectoryAsWorkingDirectory();

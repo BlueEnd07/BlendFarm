@@ -17,7 +17,7 @@ BlendFarm is a network render farm for Blender. Use the spare computers on your 
 - **Preview and history.** Zoom and pan the result, compare before/after with a slider, and browse past renders with thumbnails.
 - **Comfort features.** Drag a `.blend` onto the window, keyboard shortcuts (F1 lists them), presets, a filterable activity log, desktop notifications, and the PC stays awake while rendering.
 - **Node control.** Turn a node off without removing it, act on several nodes at once, and nodes reconnect automatically after a dropout, with a plain reason when they can't connect.
-- **Portable, no admin needed.** Runs from any folder without installing. Settings and Blender downloads live next to the app (or in `%LOCALAPPDATA%\BlendFarm` if that folder is read-only).
+- **Portable, updates itself.** Runs from any folder without installing, updates in place from GitHub with one click, and reuses the firewall permission an older BlendFarm on the PC already has, so you're not asked for an admin password again. Settings and Blender downloads live next to the app (or in `%LOCALAPPDATA%\BlendFarm` if that folder is read-only).
 
 ## How it works
 
@@ -43,13 +43,22 @@ Download the latest release from the [Releases page](https://github.com/BlueEnd0
 
 The Windows zips are portable: no installer, no subfolder inside the zip. Unzip into a folder and run.
 
-1. Unzip **BlendFarm** on your main computer and run `LogicReinc.BlendFarm.exe`. It never asks for firewall or admin access.
-2. Unzip **BlendFarm Server** on each helper computer and run `LogicReinc.BlendFarm.Server.exe`.
-3. Each render node needs **TCP port 15000** open for incoming connections, because the desktop app connects to it. Windows asks for this the first time an exe runs from a new folder. Either:
-   - click **Allow** (needs an admin password once), or
-   - have an admin double-click **`Allow BlendFarm through Firewall.bat`** (in the server zip) once. The rule is for the ports, not for one exe, so it keeps working after updates and from any folder.
+Pick a permanent folder (for example `C:\BlendFarm`) and keep BlendFarm there. Windows Firewall remembers permission per exe **path**, so a copy in a new folder (Downloads, a new version's folder) gets asked about again.
 
-**Updating:** unzip the new version **into the same folder** as the old one and overwrite. The exe keeps its path, so Windows keeps the permission it already gave and doesn't ask again.
+1. Unzip **BlendFarm** on your main computer and run `LogicReinc.BlendFarm.exe`.
+2. Unzip **BlendFarm Server** on each helper computer into its permanent folder and run `LogicReinc.BlendFarm.Server.exe`.
+3. Each render node needs **TCP port 15000** open for incoming connections. Once per computer, have an admin double-click **`Allow BlendFarm through Firewall.bat`** in that folder. It:
+   - removes every old BlendFarm firewall rule, including the "Block" rules Windows adds when a prompt is cancelled (they override any "Allow"),
+   - allows the BlendFarm exes in that folder, and TCP `15000` / UDP `16342` for any folder.
+
+**Updating (no admin needed):**
+
+- **Desktop app:** click **Updates** (top right of Render Control). BlendFarm checks GitHub, and if there's a newer release it downloads it, installs it in the same folder and restarts. The button turns into **Update to vX.Y.Z** when a new version is out.
+- **Render node:** close the server window and double-click **`Update BlendFarm Server.bat`**. It installs the latest release in the same folder and starts the server again. The server also prints a notice at startup when an update is out. On Linux, run it once with `--update`.
+
+Updates replace the files in place, so the exe keeps its path and the firewall keeps allowing it. Settings, nodes, history and downloaded Blender versions are kept.
+
+**Already allowed an older BlendFarm on this PC?** If you start a new BlendFarm from a folder Windows hasn't allowed yet, it looks for another BlendFarm folder on the PC that is already allowed through the firewall (same exe, an "Allow" rule for your network type, no "Block" rule). It then installs itself into that folder and restarts from there. No admin password is needed, and Blender versions already downloaded in that folder are reused. If that folder already has the same or a newer version, it simply starts that one. Start with `--no-relocate` to skip this.
 
 If Windows SmartScreen warns about an unknown app, click **More info → Run anyway**.
 
@@ -135,7 +144,7 @@ dotnet publish LogicReinc.BlendFarm.Server -c Release -r win-x64 -p:PublishSingl
 Or build all the release zips (portable Windows zips and Linux zips) into `Deploy\Release` on Windows:
 
 ```powershell
-.\build-release.ps1 -Version 2.1.0
+.\build-release.ps1 -Version 2.2.0
 ```
 
 ### Project layout
