@@ -117,7 +117,38 @@ This may have to do with the port being in use. Note that to discover other pcs 
             }
 
             this.InitializeComponent();
+
+            Agent.AgentHost.Launcher = this;
+            Closed += (a, b) =>
+            {
+                if (ReferenceEquals(Agent.AgentHost.Launcher, this))
+                    Agent.AgentHost.Launcher = null;
+            };
         }
+
+        private bool _agentOpening;
+        /// <summary>The Blender version selected on the start screen, and all available ones (newest first)</summary>
+        internal Task<(string Selected, List<string> Versions)> AgentVersions() =>
+            Dispatcher.UIThread.InvokeAsync(() => ((comboVersions?.SelectedItem as BlenderVersion)?.Name, versions.Select(x => x.Name).ToList()));
+
+        /// <summary>Opens a .blend for an AI agent, like choosing it and pressing Load</summary>
+        internal Task AgentOpen(string file, string version) =>
+            Dispatcher.UIThread.InvokeAsync(async () =>
+            {
+                if (_agentOpening || _startedNew)
+                    throw new InvalidOperationException("A project is already being opened.");
+                if (!string.IsNullOrEmpty(version))
+                {
+                    BlenderVersion match = versions.FirstOrDefault(x => string.Equals(x.Name, version, StringComparison.OrdinalIgnoreCase))
+                        ?? throw new Agent.ToolArgumentException($"Unknown Blender version '{version}'. Newest available: {string.Join(", ", versions.Take(10).Select(x => x.Name))}");
+                    comboVersions.SelectedItem = match;
+                }
+                if (comboVersions.SelectedItem == null)
+                    throw new InvalidOperationException("No Blender version is available on the start screen (BlendFarm needs internet once to list them).");
+                _agentOpening = true;
+                fileSelection.Text = file;
+                _ = LoadProject();
+            });
 
         private void InitializeComponent()
         {

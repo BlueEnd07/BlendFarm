@@ -379,6 +379,7 @@ namespace LogicReinc.BlendFarm.Windows
             StartDiscoveryTracking();
             InitializeIncomingNodes();
             _nodeSetupTask = StartAutomaticNodeSetup();
+            InitializeAgentAccess();
         }
 
         private void StartDiscoveryTracking()

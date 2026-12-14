@@ -30,6 +30,12 @@ namespace LogicReinc.BlendFarm
         // yet and stuff might break.
         public static void Main(string[] args)
         {
+            //MCP server over stdin/stdout for AI agents: forwards to the running app, prints nothing else
+            if (Array.IndexOf(args, "--mcp") >= 0)
+            {
+                Environment.Exit(Agent.McpStdioBridge.Run(args));
+                return;
+            }
             //Not allowed through the firewall here, but another BlendFarm folder is: run from there instead
             if (FirewallReuse.TryRelocate(args, Console.WriteLine))
                 return;

@@ -16,6 +16,17 @@ namespace LogicReinc.BlendFarm
         /// <summary>TCP port nodes in "connect out" mode connect to</summary>
         public int IncomingNodePort { get; set; } = Shared.Communication.IncomingNodeHandshake.DefaultPort;
 
+        public const int DefaultAgentApiPort = 15180;
+
+        /// <summary>
+        /// Let AI agents (Claude, Hermes, ... over MCP) use BlendFarm. Listens on this computer only
+        /// (http://127.0.0.1:<see cref="AgentApiPort"/>/mcp): nothing on the network can reach it.
+        /// </summary>
+        public bool AgentApiEnabled { get; set; } = true;
+
+        /// <summary>Port of the agent (MCP) endpoint on 127.0.0.1</summary>
+        public int AgentApiPort { get; set; } = DefaultAgentApiPort;
+
         /// <summary>Hold the PC awake (no idle sleep) while anything is rendering.</summary>
         public bool PreventSleepWhileRendering { get; set; } = true;
 

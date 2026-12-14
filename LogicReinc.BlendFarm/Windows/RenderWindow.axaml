@@ -626,6 +626,8 @@
                       <CheckBox IsChecked="{Binding PlayCompletionSound}" ToolTip.Tip="Play a system sound on success or failure">Play sound</CheckBox>
                       <CheckBox IsChecked="{Binding NotifyOnlyWhenUnfocused}" Margin="22,0,0,0" ToolTip.Tip="Skip the desktop notification and sound while BlendFarm is the active window">Only when this window is not focused</CheckBox>
                       <CheckBox IsChecked="{Binding PreventSleepWhileRendering}" ToolTip.Tip="Keeps the PC awake while anything renders (still, animation, queue or live render). Windows only.">Prevent sleep while rendering</CheckBox>
+                      <CheckBox IsChecked="{Binding AgentApiEnabled}" ToolTip.Tip="Lets AI agents such as Claude or Hermes open files, start renders and check the queue over MCP. Only programs on this computer can connect.">Let AI agents use BlendFarm (MCP)</CheckBox>
+                      <TextBox Margin="22,0,0,0" IsReadOnly="True" Text="{Binding AgentEndpoint, Mode=OneWay}" ToolTip.Tip="MCP address for agents that connect over HTTP. Agents that start a command use: LogicReinc.BlendFarm.exe --mcp"/>
                       <CheckBox IsChecked="{Binding WebhookEnabled}">Send webhook</CheckBox>
                       <Grid ColumnDefinitions="88,*">
                         <TextBlock VerticalAlignment="Center">Webhook URL</TextBlock>

@@ -22,8 +22,11 @@ namespace LogicReinc.BlendFarm.Objects
     {
         private RenderWindow _owner = null;
 
-        public string ID { get; set; }
+        /// <summary>Short id that identifies this item (used by agents to refer to a job)</summary>
+        public string ID { get; set; } = Guid.NewGuid().ToString("N").Substring(0, 8);
         public OpenBlenderProject Project { get; set; }
+        /// <summary>File the last still render was saved to (null for animations or when not saved)</summary>
+        public string OutputPath { get; set; }
         public RenderManagerSettings Settings { get; set; }
         public int Frames { get; set; } = 1;
         public string FrameFormat { get; set; } = "#.png";
@@ -321,6 +324,7 @@ namespace LogicReinc.BlendFarm.Objects
                         }
                         Statics.SaveImage(final, target, imageTask.FinalImageData);
                         savedPath = target;
+                        OutputPath = target;
                     }
 
                     //Apply final to canvas, copied here off the UI thread
