@@ -32,6 +32,8 @@ foreach ($rid in $Runtimes) {
         if ($rid -like "win-*") {
             # One-time firewall setup for this folder; updates then install in place and keep the rule
             Copy-Item (Join-Path $root "packaging\windows\Allow BlendFarm through Firewall.bat") $stage
+            # No-admin alternative: install into the folder the firewall already allows
+            Copy-Item (Join-Path $root "packaging\windows\Install into allowed folder.bat") $stage
             if ($app.Name -eq "BlendFarm-Server") {
                 Copy-Item (Join-Path $root "packaging\windows\Update BlendFarm Server.bat") $stage
             }

@@ -60,6 +60,8 @@ Updates replace the files in place, so the exe keeps its path and the firewall k
 
 **Already allowed an older BlendFarm on this PC?** If you start a new BlendFarm from a folder Windows hasn't allowed yet, it looks for another BlendFarm folder on the PC that is already allowed through the firewall (same exe, an "Allow" rule for your network type, no "Block" rule). It then installs itself into that folder and restarts from there. No admin password is needed, and Blender versions already downloaded in that folder are reused. If that folder already has the same or a newer version, it simply starts that one. Start with `--no-relocate` to skip this.
 
+To do the same by hand, with a backup, double-click **`Install into allowed folder.bat`** in the new version's folder (no admin needed). It finds the folder Windows already allows, shows what's there and asks first. It then moves the old program files into `Backup\<old version>_<date>` in that folder and copies the new ones in. Settings, nodes, history and downloaded Blender versions stay where they are. This also works when the old BlendFarm is 1.x, which has no updater.
+
 If Windows SmartScreen warns about an unknown app, click **More info → Run anyway**.
 
 ### Linux
