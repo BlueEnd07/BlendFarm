@@ -1,4 +1,5 @@
-﻿using System;
+﻿using LogicReinc.BlendFarm.Shared.Communication;
+using System;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
@@ -40,8 +41,12 @@ namespace LogicReinc.BlendFarm.Server
             StartIntercepting();
             //Waits for the old process after a self-update and removes its leftover files
             bool updateRequested = args.Contains(AppUpdater.UpdateArg);
-            //Not allowed through the firewall here, but another BlendFarm Server folder is: run from there instead
-            if (!updateRequested && FirewallReuse.TryRelocate(args, Console.WriteLine))
+            //Saves/clears the main PC address first, so the checks below know the mode
+            ApplyConnectToArgument(args);
+            bool connectOut = !string.IsNullOrWhiteSpace(ServerSettings.Instance.ConnectTo);
+            //Not allowed through the firewall here, but another BlendFarm Server folder is: run from there instead.
+            //Connect-out mode opens no port, so the firewall doesn't matter for it.
+            if (!updateRequested && !connectOut && FirewallReuse.TryRelocate(args, Console.WriteLine))
                 return;
             args = AppUpdater.HandleStartup(args);
             Console.WriteLine($"BlendFarm Server v{FormatVersion(AppUpdater.CurrentVersion(typeof(Program).Assembly))}");
@@ -79,6 +84,20 @@ namespace LogicReinc.BlendFarm.Server
             CleanupOldSessions();
             BlendCache.CleanupIncoming();
 
+            //"Connect out" mode: dial the main PC, open no port on this PC (no firewall rule, no admin)
+            if (TryParseHostPort(ServerSettings.Instance.ConnectTo, IncomingNodeHandshake.DefaultPort, out string mainHost, out int mainPort))
+            {
+                string nodeName = string.IsNullOrWhiteSpace(ServerSettings.Instance.NodeName) ? Environment.MachineName : ServerSettings.Instance.NodeName;
+                Server = new RenderServer(ServerSettings.Instance.Port, -1, true, IPAddress.Loopback);
+                Server.StartOutgoing(mainHost, mainPort, nodeName);
+                Console.WriteLine($"Connect-out mode: this node connects to the main PC at {mainHost}:{mainPort} as \"{IncomingNodeHandshake.Sanitize(nodeName)}\".");
+                Console.WriteLine("No firewall rule or admin rights are needed on this PC. It appears in the main PC's node list by itself.");
+                Console.WriteLine($"To go back to normal mode, run once with {ConnectToArg} off");
+                CheckForUpdateInBackground();
+                while (true)
+                    Thread.Sleep(500);
+            }
+
             //RenderNode Server
             Server = new RenderServer(ServerSettings.Instance.Port, ServerSettings.Instance.BroadcastPort, true);
 
@@ -96,6 +115,56 @@ namespace LogicReinc.BlendFarm.Server
                 Thread.Sleep(500);
 
             Server.Stop();
+        }
+
+        public const string ConnectToArg = "--connect-to";
+
+        /// <summary>
+        /// "--connect-to 192.168.1.80" saves the main PC's address (so later starts need no argument),
+        /// "--connect-to off" goes back to normal mode
+        /// </summary>
+        private static void ApplyConnectToArgument(string[] args)
+        {
+            int idx = Array.IndexOf(args, ConnectToArg);
+            if (idx < 0)
+                return;
+            string value = idx + 1 < args.Length ? args[idx + 1].Trim() : "";
+            bool off = value.Length == 0 || value.Equals("off", StringComparison.OrdinalIgnoreCase) || value.Equals("none", StringComparison.OrdinalIgnoreCase);
+            if (!off && !TryParseHostPort(value, IncomingNodeHandshake.DefaultPort, out _, out _))
+            {
+                Console.WriteLine($"Ignoring {ConnectToArg} \"{value}\": expected an address like 192.168.1.80 or 192.168.1.80:15001");
+                return;
+            }
+            ServerSettings.Instance.ConnectTo = off ? null : value;
+            try
+            {
+                ServerSettings.Instance.Save();
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"Couldn't save the main PC address: {ex.Message}");
+            }
+        }
+
+        /// <summary>"host", "host:port" (IPv4 or name); false for empty or invalid</summary>
+        public static bool TryParseHostPort(string value, int defaultPort, out string host, out int port)
+        {
+            host = null;
+            port = defaultPort;
+            if (string.IsNullOrWhiteSpace(value))
+                return false;
+            value = value.Trim();
+            int colon = value.LastIndexOf(':');
+            if (colon > 0 && value.IndexOf(':') == colon)
+            {
+                if (!int.TryParse(value.Substring(colon + 1), out port) || port <= 0 || port > 65535)
+                    return false;
+                value = value.Substring(0, colon);
+            }
+            if (value.Length == 0 || value.Any(c => char.IsWhiteSpace(c) || c == '/' || c == '\\'))
+                return false;
+            host = value;
+            return true;
         }
 
         private static string FormatVersion(Version v) => $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}";

@@ -36,6 +36,8 @@ foreach ($rid in $Runtimes) {
             Copy-Item (Join-Path $root "packaging\windows\Install into allowed folder.bat") $stage
             if ($app.Name -eq "BlendFarm-Server") {
                 Copy-Item (Join-Path $root "packaging\windows\Update BlendFarm Server.bat") $stage
+                # No-admin mode: the node connects out to the main PC
+                Copy-Item (Join-Path $root "packaging\windows\Connect to main PC.bat") $stage
             }
         }
 

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Net.Sockets;
 
@@ -34,6 +34,10 @@ namespace LogicReinc.BlendFarm.Client
         public static TimeSpan ReconnectDelay(int attempt)
             => TimeSpan.FromSeconds(Math.Min(60, 5 * Math.Pow(2, Math.Max(0, Math.Min(attempt - 1, 4)))));
 
+        /// <summary>Shown for a node that connects in but isn't connected right now</summary>
+        public const string WaitingForIncomingMessage =
+            "Waiting for this node to connect to this PC. Start BlendFarm Server on it with \"Connect to main PC.bat\".";
+
         public static string DescribeFailure(Exception error, string address = null)
         {
             if (error is AggregateException aggregate)
@@ -44,7 +48,7 @@ namespace LogicReinc.BlendFarm.Client
                 return socket.SocketErrorCode == SocketError.HostNotFound || socket.SocketErrorCode == SocketError.NoData || socket.SocketErrorCode == SocketError.TryAgain
                     ? "Unknown host" : UnreachableMessage(address);
             if (error is TimeoutException)
-                return UnreachableMessage(address);
+                return IncomingNodes.IsIncoming(address) ? WaitingForIncomingMessage : UnreachableMessage(address);
             if (error is InvalidDataException && error.Message.IndexOf("Authentication failed", StringComparison.OrdinalIgnoreCase) >= 0)
                 return "Wrong password";
             if (error.InnerException != null)

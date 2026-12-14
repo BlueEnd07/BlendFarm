@@ -56,6 +56,18 @@ namespace LogicReinc.BlendFarm.Server
 
 
         /// <summary>
+        /// "Connect out" mode: address of the main PC (the one running the BlendFarm app), as "host" or "host:port".
+        /// The node then connects to it instead of waiting for connections, which needs no firewall rule
+        /// and no admin rights on this PC. Empty = normal mode. Set with --connect-to.
+        /// </summary>
+        public string ConnectTo { get; set; } = null;
+
+        /// <summary>
+        /// Name this node shows up as on the main PC in "connect out" mode. Empty = computer name.
+        /// </summary>
+        public string NodeName { get; set; } = null;
+
+        /// <summary>
         /// Very basic security password. NOT actually very secure, but by request.
         /// This is not stored safely, and only prevent basic external access..
         /// </summary>

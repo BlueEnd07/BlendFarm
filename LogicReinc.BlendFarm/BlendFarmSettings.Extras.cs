@@ -7,6 +7,15 @@ namespace LogicReinc.BlendFarm
     // Kept in its own file so feature work doesn't collide with the core settings class.
     public partial class BlendFarmSettings
     {
+        /// <summary>
+        /// Let render nodes in "connect out" mode connect to this PC. Such nodes need no firewall rule or admin
+        /// rights; only this PC accepts the connection (on <see cref="IncomingNodePort"/>).
+        /// </summary>
+        public bool AcceptIncomingNodes { get; set; } = true;
+
+        /// <summary>TCP port nodes in "connect out" mode connect to</summary>
+        public int IncomingNodePort { get; set; } = Shared.Communication.IncomingNodeHandshake.DefaultPort;
+
         /// <summary>Hold the PC awake (no idle sleep) while anything is rendering.</summary>
         public bool PreventSleepWhileRendering { get; set; } = true;
 

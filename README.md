@@ -17,6 +17,7 @@ BlendFarm is a network render farm for Blender. Use the spare computers on your 
 - **Preview and history.** Zoom and pan the result, compare before/after with a slider, and browse past renders with thumbnails.
 - **Comfort features.** Drag a `.blend` onto the window, keyboard shortcuts (F1 lists them), presets, a filterable activity log, desktop notifications, and the PC stays awake while rendering.
 - **Node control.** Turn a node off without removing it, act on several nodes at once, and nodes reconnect automatically after a dropout, with a plain reason when they can't connect.
+- **Render nodes without admin rights.** A node can connect *out* to your main computer instead of waiting for it, so a brand-new PC needs no firewall rule and no admin password.
 - **Portable, updates itself.** Runs from any folder without installing, updates in place from GitHub with one click, and reuses the firewall permission an older BlendFarm on the PC already has, so you're not asked for an admin password again. Settings and Blender downloads live next to the app (or in `%LOCALAPPDATA%\BlendFarm` if that folder is read-only).
 
 ## How it works
@@ -43,6 +44,8 @@ Download the latest release from the [Releases page](https://github.com/BlueEnd0
 
 The Windows zips are portable: no installer, no subfolder inside the zip. Unzip into a folder and run.
 
+**No admin password on the render node? Use "connect out" mode** (see below). Otherwise:
+
 Pick a permanent folder (for example `C:\BlendFarm`) and keep BlendFarm there. Windows Firewall remembers permission per exe **path**, so a copy in a new folder (Downloads, a new version's folder) gets asked about again.
 
 1. Unzip **BlendFarm** on your main computer and run `LogicReinc.BlendFarm.exe`.
@@ -61,6 +64,23 @@ Updates replace the files in place, so the exe keeps its path and the firewall k
 **Already allowed an older BlendFarm on this PC?** If you start a new BlendFarm from a folder Windows hasn't allowed yet, it looks for another BlendFarm folder on the PC that is already allowed through the firewall (same exe, an "Allow" rule for your network type, no "Block" rule). It then installs itself into that folder and restarts from there. No admin password is needed, and Blender versions already downloaded in that folder are reused. If that folder already has the same or a newer version, it simply starts that one. Start with `--no-relocate` to skip this.
 
 To do the same by hand, with a backup, double-click **`Install into allowed folder.bat`** in the new version's folder (no admin needed). It finds the folder Windows already allows, shows what's there and asks first. It then moves the old program files into `Backup\<old version>_<date>` in that folder and copies the new ones in. Settings, nodes, history and downloaded Blender versions stay where they are. This also works when the old BlendFarm is 1.x, which has no updater.
+
+#### Render nodes without admin rights ("connect out" mode)
+
+Windows asks for an admin password when a program wants to **receive** connections, but never when it **makes** one. In connect-out mode the render node connects to your main computer instead of waiting for it:
+
+```
+Normal:       main computer  ──connects to──▶  render node     (node needs a firewall rule = admin)
+Connect out:  render node    ──connects to──▶  main computer   (node needs nothing)
+```
+
+1. On the **main computer**, open BlendFarm. The activity log shows this PC's address, for example *"…run "Connect to main PC.bat" and enter 192.168.1.80"*.
+2. On the **render node**, unzip BlendFarm Server and double-click **`Connect to main PC.bat`**. Enter that address. The node shows up in the app's node list by itself and connects, with no admin password and no firewall pop-up on the node.
+3. The address is saved. Next time, just start `LogicReinc.BlendFarm.Server.exe` (or the .bat again and press Enter).
+
+The node reconnects by itself whenever the main computer or the network comes back. Rendering, syncing and everything else work exactly as with a normal node.
+
+Only the **main computer** has to accept connections (TCP `15001`). If BlendFarm there was ever allowed through the firewall, that already covers it; otherwise run `Allow BlendFarm through Firewall.bat` there once. To switch a node back to normal mode, run it once with `--connect-to off`.
 
 If Windows SmartScreen warns about an unknown app, click **More info → Run anyway**.
 

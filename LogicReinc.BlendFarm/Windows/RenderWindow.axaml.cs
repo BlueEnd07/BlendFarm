@@ -377,6 +377,7 @@ namespace LogicReinc.BlendFarm.Windows
             InitializePreviewFeatures();
             InitializeUserInputExtras();
             StartDiscoveryTracking();
+            InitializeIncomingNodes();
             _nodeSetupTask = StartAutomaticNodeSetup();
         }
 

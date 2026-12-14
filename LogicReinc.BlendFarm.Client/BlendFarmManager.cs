@@ -1,5 +1,6 @@
 ﻿using LogicReinc.BlendFarm.Client.Tasks;
 using LogicReinc.BlendFarm.Shared;
+using LogicReinc.BlendFarm.Shared.Communication;
 using LogicReinc.BlendFarm.Shared.Communication.RenderNode;
 using LogicReinc.BlendFarm.Shared.Sync;
 using SkiaSharp;
@@ -248,6 +249,18 @@ namespace LogicReinc.BlendFarm.Client
 
             string nodeName = GetUniqueNodeName(name);
             return AddNode(nodeName, addressPort, RenderType.OPTIX_GPUONLY);
+        }
+
+        /// <summary>
+        /// Adds a node that connected in to this PC ("connect out" mode on the node), unless it's already listed
+        /// </summary>
+        public RenderNode TryAddIncomingNode(string name)
+        {
+            string address = IncomingNodes.AddressFor(name);
+            RenderNode existing = Nodes.FirstOrDefault(x => string.Equals(x.Address, address, StringComparison.OrdinalIgnoreCase));
+            if (existing != null)
+                return existing;
+            return AddNode(GetUniqueNodeName(IncomingNodeHandshake.Sanitize(name)), address, RenderType.OPTIX_GPUONLY);
         }
 
         private string GetUniqueNodeName(string name)

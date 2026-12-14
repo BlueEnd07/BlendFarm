@@ -34,7 +34,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "}" ^
   "New-NetFirewallRule -DisplayName 'BlendFarm Server port' -Direction Inbound -Action Allow -Protocol TCP -LocalPort $tcp -Profile Any | Out-Null;" ^
   "New-NetFirewallRule -DisplayName 'BlendFarm Discovery port' -Direction Inbound -Action Allow -Protocol UDP -LocalPort $udp -Profile Any | Out-Null;" ^
-  "Write-Host ('Allowed TCP ' + $tcp + ' and UDP ' + $udp + ' for BlendFarm.')"
+  "New-NetFirewallRule -DisplayName 'BlendFarm nodes connecting in' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 15001 -Profile Any | Out-Null;" ^
+  "Write-Host ('Allowed TCP ' + $tcp + ', TCP 15001 (nodes connecting in) and UDP ' + $udp + ' for BlendFarm.')"
 
 echo.
 echo Done. Keep BlendFarm in this folder and use the Updates button to update it.

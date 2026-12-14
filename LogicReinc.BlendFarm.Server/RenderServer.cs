@@ -1,4 +1,5 @@
-﻿using System;
+﻿using LogicReinc.BlendFarm.Shared.Communication;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
@@ -297,14 +298,85 @@ namespace LogicReinc.BlendFarm.Server
             responder.Start();
         }
 
+        private Thread _outgoingThread = null;
+        private TcpClient _outgoingSocket = null;
+
+        /// <summary>
+        /// Main PC this node connects out to ("connect out" mode), null when not used
+        /// </summary>
+        public string OutgoingTarget { get; private set; }
+
+        /// <summary>
+        /// "Connect out" mode: keeps a connection open to the main PC at host:port, redialing whenever it drops.
+        /// Outgoing connections need no Windows Firewall rule, so this needs no admin rights on the node.
+        /// </summary>
+        public void StartOutgoing(string host, int port, string nodeName)
+        {
+            if (_outgoingThread != null)
+                return;
+            Active = true;
+            OutgoingTarget = $"{host}:{port}";
+            byte[] handshake = IncomingNodeHandshake.Build(nodeName);
+            _outgoingThread = new Thread(() =>
+            {
+                bool loggedFailure = false;
+                while (Active)
+                {
+                    TcpClient socket = new TcpClient();
+                    try
+                    {
+                        Task connect = socket.ConnectAsync(host, port);
+                        if (!connect.Wait(TimeSpan.FromSeconds(10)))
+                            throw new TimeoutException("no answer");
+                        connect.GetAwaiter().GetResult();
+                        socket.GetStream().Write(handshake, 0, handshake.Length);
+
+                        TaskCompletionSource<bool> closed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                        RenderServerClientTcp rClient = new RenderServerClientTcp(Blender, socket);
+                        lock (Clients)
+                            Clients.Add(rClient);
+                        rClient.OnDisconnect += (client) =>
+                        {
+                            lock (Clients)
+                                Clients.Remove(client);
+                            closed.TrySetResult(true);
+                        };
+                        _outgoingSocket = socket;
+                        Console.WriteLine($"Connected to main PC {OutgoingTarget}");
+                        loggedFailure = false;
+                        closed.Task.Wait();
+                        _outgoingSocket = null;
+                        if (Active)
+                            Console.WriteLine($"Disconnected from main PC {OutgoingTarget}, reconnecting...");
+                    }
+                    catch (Exception ex)
+                    {
+                        try { socket.Close(); } catch { }
+                        //Say it once per outage, not every few seconds
+                        if (!loggedFailure && Active)
+                        {
+                            Exception inner = ex is AggregateException agg ? agg.GetBaseException() : ex;
+                            Console.WriteLine($"Can't reach main PC {OutgoingTarget} ({inner.Message}). Is BlendFarm open there? Retrying every 5s...");
+                            loggedFailure = true;
+                        }
+                    }
+                    for (int i = 0; i < 10 && Active; i++)
+                        Thread.Sleep(500);
+                }
+            });
+            _outgoingThread.IsBackground = true;
+            _outgoingThread.Start();
+        }
+
         /// <summary>
         /// Stops all listeners and threads
         /// </summary>
         public void Stop()
         {
             Active = false;
+            try { _outgoingSocket?.Close(); } catch { }
             Listener?.Stop();
-            _listenerThread.Join();
+            _listenerThread?.Join();
             Listener = null;
 
             List<RenderServerClientTcp> clients = null;

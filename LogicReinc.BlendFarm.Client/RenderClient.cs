@@ -44,6 +44,13 @@ namespace LogicReinc.BlendFarm.Client
 
         public RenderClient(string address)
         {
+            //A node that connects in to this PC: no host or port to dial
+            if (IncomingNodes.IsIncoming(address))
+            {
+                Address = address;
+                Port = 0;
+                return;
+            }
             string[] parts = address.Split(':');
             if (parts.Length != 2)
                 throw new ArgumentException("Address does not contain port..");
@@ -223,7 +230,14 @@ namespace LogicReinc.BlendFarm.Client
         public async Task<bool> Connect()
         {
             //await Socket.ConnectAsync(new Uri(Address), CancellationToken.None);
-            Socket = await TcpRenderClient.Connect(Address, Port);
+            if (IncomingNodes.IsIncoming(Address))
+            {
+                //The node opened the connection; take it instead of dialing
+                TcpClient incoming = await IncomingNodes.TakeAsync(IncomingNodes.NameOf(Address), TimeSpan.FromSeconds(12));
+                Socket = new TcpRenderClient(incoming);
+            }
+            else
+                Socket = await TcpRenderClient.Connect(Address, Port);
             Socket.OnMessage += (c, packetObj) =>
             {
                 if (OnPacket != null)

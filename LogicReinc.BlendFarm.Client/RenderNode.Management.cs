@@ -42,6 +42,25 @@ namespace LogicReinc.BlendFarm.Client
         public string ReconnectStatus { get; private set; } = "";
         public bool IsReconnecting => !string.IsNullOrEmpty(ReconnectStatus);
 
+        /// <summary>True after the user clicked Disconnect (until the next Connect)</summary>
+        public bool IsManuallyDisconnected => _manualDisconnect;
+
+        /// <summary>This node connects in to this PC instead of being dialed ("connect out" mode on the node)</summary>
+        public bool IsIncoming => IncomingNodes.IsIncoming(Address);
+
+        /// <summary>
+        /// Closes the current connection without counting as a user disconnect. Used when a node that connects in
+        /// dials again: it only does that after losing its previous connection, so the old one is dead.
+        /// </summary>
+        public void DropStaleConnection()
+        {
+            RenderClient current = Client;
+            if (current == null)
+                return;
+            try { current.Disconnect(); }
+            catch { }
+        }
+
         public void ConfigureReconnect(bool enabled, Func<string> version)
         {
             _reconnectVersion = version;
