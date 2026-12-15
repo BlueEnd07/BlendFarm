@@ -1,0 +1,21 @@
+schema_version = "1.0.0"
+
+id = "blendfarm"
+version = "1.0.0"
+name = "BlendFarm"
+tagline = "Render the open scene on your BlendFarm render nodes"
+maintainer = "BlendFarm"
+type = "add-on"
+website = "https://github.com/BlueEnd07/BlendFarm"
+
+tags = ["Render"]
+
+blender_version_min = "4.2.0"
+
+license = [
+  "SPDX:GPL-3.0-or-later",
+]
+
+[permissions]
+network = "Talks to the BlendFarm app on this computer (127.0.0.1) to queue renders and show their progress"
+files = "Saves a copy of the open .blend for the render nodes and opens rendered images"

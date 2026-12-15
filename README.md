@@ -18,7 +18,8 @@ BlendFarm is a network render farm for Blender. Use the spare computers on your 
 - **Comfort features.** Drag a `.blend` onto the window, keyboard shortcuts (F1 lists them), presets, a filterable activity log, desktop notifications, and the PC stays awake while rendering.
 - **Node control.** Turn a node off without removing it, act on several nodes at once, and nodes reconnect automatically after a dropout, with a plain reason when they can't connect.
 - **Render nodes without admin rights.** A node can connect *out* to your main computer instead of waiting for it, so a brand-new PC needs no firewall rule and no admin password.
-- **Works with AI agents (MCP).** Claude, Hermes and other MCP clients can open `.blend` files, start renders (one file, or a whole folder), estimate render time and electricity cost, use your presets, make MP4s, watch the queue with live progress and look at the results, through the same queue you see. See [docs/mcp.md](docs/mcp.md).
+- **Works with AI agents (MCP).** Claude, Hermes and other MCP clients can open `.blend` files, start renders (one file, or a whole folder), estimate render time and electricity cost, use your presets, make MP4s, watch the queue with live progress and look at the results, through the same queue you see. Together with the Blender MCP, an agent can render the scene open in Blender. See [docs/mcp.md](docs/mcp.md).
+- **Blender add-on.** Render the open scene on the farm from a button in Blender's sidebar, and follow its progress there. See [docs/blender-addon.md](docs/blender-addon.md).
 - **Portable, updates itself.** Runs from any folder without installing, updates in place from GitHub with one click, and reuses the firewall permission an older BlendFarm on the PC already has, so you're not asked for an admin password again. Settings and Blender downloads live next to the app (or in `%LOCALAPPDATA%\BlendFarm` if that folder is read-only).
 
 ## How it works
@@ -140,7 +141,13 @@ While BlendFarm runs, AI agents on the same computer can use it over the [Model 
 claude mcp add blendfarm -- "C:\BlendFarm\LogicReinc.BlendFarm.exe" --mcp
 ```
 
+Agents that also use the [Blender MCP](https://github.com/ahujasid/blender-mcp) can render the scene open in Blender on the farm with `render_blender_scene`.
+
 Setup for each agent, the tool list and security notes: [docs/mcp.md](docs/mcp.md). Turn it off in **Settings → Let AI agents use BlendFarm (MCP)**.
+
+## Rendering from inside Blender
+
+The **BlendFarm add-on for Blender** adds a **BlendFarm** tab to the 3D view's sidebar. **Render on farm** saves a copy of the open scene, unsaved changes included, and queues it with the scene's own settings. The tab also shows the nodes, the queue and the job's progress, and loads the finished image back into Blender. Install `BlendFarm-Blender-Addon-v<version>.zip` from the release in **Preferences → Get Extensions → Install from Disk**. See [docs/blender-addon.md](docs/blender-addon.md).
 
 ## Settings
 

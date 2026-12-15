@@ -79,6 +79,7 @@ An agent on a **different** computer can't reach the HTTP endpoint (it only list
 | `inspect_project` | Scenes, cameras, resolution, frame range and samples from the `.blend`. |
 | `render_image` | Queue a still. Resolution, samples, frame, scene, camera, engine, denoiser, format, output file. |
 | `render_animation` | Queue an animation: a range, every Nth frame or a list like `1-50, 75`; file naming; skip existing; MP4. |
+| `render_blender_scene` | Render the scene open in Blender right now, unsaved changes included: Blender saves a copy and it is queued with the scene's own settings. For agents that also use the Blender MCP. See [blender-addon.md](blender-addon.md). |
 | `list_jobs` / `get_job` | Queue jobs and their state, progress, output files and failed frames. `get_job` can attach the image. |
 | `wait_for_job` | Wait until a job finishes (or a timeout), optionally with the image. |
 | `cancel_job` / `remove_job` / `retry_job` | Stop, remove, or re-queue a job (a failed animation can retry only its failed frames). |
@@ -128,6 +129,14 @@ The agent calls `estimate_render` with `kind: "animation", watts_per_node: 450, 
 > Render a preview of every file in `D:\Projects\Clients\Acme` and make an MP4 of the turntable when it's done.
 
 The agent calls `render_folder` with `preset: "Preview"`, then `encode_video` with the animation job's `job_id`.
+
+## Working together with the Blender MCP
+
+An agent connected to both the [Blender MCP](https://github.com/ahujasid/blender-mcp) and BlendFarm can build or change a scene in Blender and render it on the farm in one go:
+
+> Add a warm key light from the left, then render it on the farm at full quality and show me.
+
+The agent edits the scene through the Blender MCP, calls `render_blender_scene` with `preset: "Final"`, then `wait_for_job` with `include_preview: true`. BlendFarm reaches Blender through the MCP for Blender add-on's server (port 9876), so nothing needs saving first. Without an agent, the BlendFarm add-on for Blender does the same from a button. Both are described in [blender-addon.md](blender-addon.md).
 
 ## Security
 

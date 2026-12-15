@@ -19,6 +19,13 @@ $apps = @(
     @{ Project = "LogicReinc.BlendFarm.Server"; Name = "BlendFarm-Server" }
 )
 
+# The Blender add-on: the blendfarm folder inside the zip, so Blender installs it as an extension (4.2+) or a legacy add-on
+$addonZip = Join-Path $out "BlendFarm-Blender-Addon-v$Version.zip"
+if (Test-Path $addonZip) { Remove-Item -Force $addonZip }
+& $tar -a -c -f $addonZip --exclude=__pycache__ -C (Join-Path $root "BlenderAddon") blendfarm
+if ($LASTEXITCODE -ne 0) { throw "zip failed for $addonZip" }
+Write-Host "Built $addonZip"
+
 foreach ($rid in $Runtimes) {
     foreach ($app in $apps) {
         $stage = Join-Path $root "Deploy\_Stage\$($app.Name)-$rid"

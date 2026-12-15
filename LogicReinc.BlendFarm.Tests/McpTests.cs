@@ -553,5 +553,141 @@ namespace LogicReinc.BlendFarm.Tests
         }
 
         #endregion
+
+        #region Blender link
+
+        [TestMethod]
+        public void Catalogue_RenderBlenderScene()
+        {
+            McpTool tool = AgentTools.Definitions.First(x => x.Name == "render_blender_scene");
+            JsonObject properties = (JsonObject)tool.InputSchema["properties"];
+            Assert.IsFalse(properties.ContainsKey("blend_file"));
+            foreach (string name in new[] { "kind", "frame", "frame_start", "camera", "preset", "blender_port", "blender_scene", "save_folder", "encode_mp4" })
+                Assert.IsTrue(properties.ContainsKey(name), name);
+            Assert.IsNull(tool.InputSchema["required"]);
+            StringAssert.Contains(AgentTools.Instructions, "render_blender_scene");
+        }
+
+        private static string WriteBlend(string folder)
+        {
+            Directory.CreateDirectory(folder);
+            string file = Path.Combine(folder, "shot_blendfarm.blend");
+            File.WriteAllText(file, "BLENDER");
+            return file;
+        }
+
+        [TestMethod]
+        public void BlenderLink_ParsesTheAddonsAnswer()
+        {
+            string folder = Path.Combine(Path.GetTempPath(), "bf_link_" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                string file = WriteBlend(folder);
+                JsonObject scene = new JsonObject { ["blend_file"] = file, ["width"] = 1920, ["engine"] = "CYCLES" };
+                string stdout = "some print from the scene\n" + BlenderLink.Marker + scene.ToJsonString() + "\n";
+                JsonObject parsed = BlenderLink.ParseReply(new JsonObject
+                {
+                    ["status"] = "success",
+                    ["result"] = new JsonObject { ["executed"] = true, ["result"] = stdout }
+                });
+                Assert.AreEqual(Path.GetFullPath(file), (string)parsed["blend_file"]);
+                Assert.AreEqual(1920, (int)parsed["width"]);
+
+                InvalidOperationException error = Assert.ThrowsException<InvalidOperationException>(() => BlenderLink.ParseReply(new JsonObject
+                {
+                    ["status"] = "error",
+                    ["message"] = new JsonObject { ["exception_type"] = "RuntimeError", ["message"] = "Could not save", ["traceback"] = "..." }.ToJsonString()
+                }));
+                StringAssert.Contains(error.Message, "RuntimeError: Could not save");
+                Assert.ThrowsException<InvalidOperationException>(() => BlenderLink.ParseReply(new JsonObject
+                {
+                    ["status"] = "success",
+                    ["result"] = new JsonObject { ["executed"] = true, ["result"] = "no marker" }
+                }));
+                Assert.ThrowsException<ToolArgumentException>(() => BlenderLink.ValidateScene(new JsonObject { ["blend_file"] = Path.Combine(folder, "missing.blend") }));
+                Assert.ThrowsException<ToolArgumentException>(() => BlenderLink.ValidateScene(new JsonObject { ["blend_file"] = Path.Combine(folder, "x.png") }));
+            }
+            finally
+            {
+                Directory.Delete(folder, true);
+            }
+        }
+
+        [TestMethod]
+        public void BlenderLink_TalksToTheAddonSocket()
+        {
+            string folder = Path.Combine(Path.GetTempPath(), "bf_link_" + Guid.NewGuid().ToString("N"));
+            TcpListener listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            try
+            {
+                string file = WriteBlend(folder);
+                int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+                string receivedCode = null;
+                Task fakeBlender = Task.Run(async () =>
+                {
+                    using TcpClient client = await listener.AcceptTcpClientAsync();
+                    NetworkStream stream = client.GetStream();
+                    List<byte> bytes = new List<byte>();
+                    byte[] buffer = new byte[65536];
+                    JsonNode command = null;
+                    while (command == null)
+                    {
+                        int read = await stream.ReadAsync(buffer, 0, buffer.Length);
+                        bytes.AddRange(buffer.Take(read));
+                        try { command = JsonNode.Parse(bytes.ToArray()); } catch (System.Text.Json.JsonException) { }
+                    }
+                    Assert.AreEqual("execute_code", (string)command["type"]);
+                    receivedCode = (string)command["params"]["code"];
+                    string stdout = BlenderLink.Marker + new JsonObject { ["blend_file"] = file, ["scene"] = "Scene" }.ToJsonString();
+                    byte[] reply = Encoding.UTF8.GetBytes(new JsonObject { ["status"] = "success", ["result"] = new JsonObject { ["result"] = stdout } }.ToJsonString());
+                    //In two parts, like a large answer
+                    await stream.WriteAsync(reply, 0, 10);
+                    await stream.FlushAsync();
+                    await Task.Delay(50);
+                    await stream.WriteAsync(reply, 10, reply.Length - 10);
+                });
+
+                JsonObject scene = BlenderLink.SaveOpenScene(port, "C:\\out \"q\"", CancellationToken.None).GetAwaiter().GetResult();
+                fakeBlender.GetAwaiter().GetResult();
+                Assert.AreEqual("Scene", (string)scene["scene"]);
+                StringAssert.Contains(receivedCode, "save_as_mainfile");
+                StringAssert.Contains(receivedCode, "\"C:\\\\out \\u0022q\\u0022\"");
+                Assert.IsFalse(receivedCode.Contains("__FALLBACK__") || receivedCode.Contains("__OVERRIDE__"));
+            }
+            finally
+            {
+                listener.Stop();
+                Directory.Delete(folder, true);
+            }
+
+            //Nothing listening: a clear instruction instead of a socket error
+            TcpListener closed = new TcpListener(IPAddress.Loopback, 0);
+            closed.Start();
+            int freePort = ((IPEndPoint)closed.LocalEndpoint).Port;
+            closed.Stop();
+            ToolArgumentException missing = Assert.ThrowsException<ToolArgumentException>(() =>
+                BlenderLink.SaveOpenScene(freePort, null, CancellationToken.None).GetAwaiter().GetResult());
+            StringAssert.Contains(missing.Message, "Couldn't reach Blender");
+        }
+
+        [TestMethod]
+        public void BlenderLink_EnginesAndVersions()
+        {
+            Assert.AreEqual(Shared.EngineType.Cycles, BlenderLink.MapEngine("CYCLES"));
+            Assert.AreEqual(Shared.EngineType.Eevee, BlenderLink.MapEngine("BLENDER_EEVEE_NEXT"));
+            Assert.AreEqual(Shared.EngineType.Eevee, BlenderLink.MapEngine("BLENDER_EEVEE"));
+            Assert.IsNull(BlenderLink.MapEngine("BLENDER_WORKBENCH"));
+
+            Assert.AreEqual((4, 2), BlenderLink.ParseVersion("blender-4.2.3"));
+            Assert.AreEqual((5, 1), BlenderLink.ParseVersion("5.1.0 Alpha"));
+            Assert.IsNotNull(BlenderLink.VersionWarning("5.1.0", "blender-4.2.3"));
+            Assert.IsNotNull(BlenderLink.VersionWarning("4.5.1", "blender-4.2.3"));
+            Assert.IsNull(BlenderLink.VersionWarning("4.2.1", "blender-4.2.3"));
+            Assert.IsNull(BlenderLink.VersionWarning("4.1.0", "blender-4.2.3"));
+            Assert.IsNull(BlenderLink.VersionWarning(null, "blender-4.2.3"));
+        }
+
+        #endregion
     }
 }

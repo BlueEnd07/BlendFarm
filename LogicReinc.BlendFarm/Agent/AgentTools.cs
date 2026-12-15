@@ -26,6 +26,7 @@ namespace LogicReinc.BlendFarm.Agent
 @"BlendFarm renders Blender .blend files across the computers (render nodes) on this network. It runs on the user's computer; file paths are paths on that computer.
 Typical flow: get_status -> open_project (if BlendFarm is on its start screen) -> connect_nodes (if no node is connected) -> inspect_project (scenes, cameras, resolution, frame range) -> render_image or render_animation -> wait_for_job -> get_job with include_preview, or view_image.
 Renders go into BlendFarm's render queue, which the user sees in the app: they run one after another. Settings you leave out come from the .blend file (or from a preset: list_presets). Outputs default to Documents/BlendFarm Renders/<project>.
+Working in Blender through the Blender MCP? render_blender_scene renders the scene open in Blender on the farm, unsaved changes included (no need to save the file or pass a path).
 Before a long render, estimate_render says roughly how long it takes on the connected nodes (and what it costs in electricity when given watts and a price). render_folder queues every .blend in a folder. encode_video turns rendered frames into an MP4.
 Long waits (wait_for_job, connect_nodes, encode_video) send progress notifications when the client asks for them. Status, nodes, queue, presets and the log can also be read as resources (blendfarm://...).";
 
@@ -134,6 +135,33 @@ Long waits (wait_for_job, connect_nodes, encode_video) send progress notificatio
                         ""encode_mp4"": {{ ""type"": ""boolean"", ""description"": ""Encode the frames into an MP4 with ffmpeg when done. Default false."" }},
                         ""fps"": {{ ""type"": ""integer"", ""minimum"": 1, ""description"": ""MP4 frame rate. Default: the file's frame rate, else 24."" }}
                     }}, ""required"": [""blend_file""] }}"),
+
+                WithExtra(Tool("render_blender_scene", "Render the scene open in Blender",
+                    "Renders the scene that is open in the user's Blender right now on the farm, unsaved changes included: Blender saves a copy " +
+                    "(<file>_blendfarm.blend next to the file, or in Documents/BlendFarm Renders/From Blender for an untitled one) and the copy is queued. " +
+                    "Use it when you are working in Blender through the Blender MCP and want the render made on the farm. Needs the MCP for Blender add-on's " +
+                    "server running in Blender (the one the Blender MCP uses). Settings you leave out come from the Blender scene (resolution, samples, engine, " +
+                    "camera, frame range; a still renders Blender's current frame). Returns the job like render_image / render_animation.",
+                    $@"{{ ""type"": ""object"", ""properties"": {{
+                        {RenderProperties(false)}
+                    }} }}"),
+                    new[] { "blend_file" },
+                    $@"{{
+                        ""kind"": {{ ""type"": ""string"", ""enum"": [""image"", ""animation""], ""description"": ""A still (default) or the animation."" }},
+                        ""output_path"": {{ ""type"": ""string"", ""description"": ""Image: file or folder to save to. Default: Documents/BlendFarm Renders/<file>/"" }},
+                        ""frame_start"": {{ ""type"": ""integer"", ""description"": ""Animation: first frame. Default: the scene's."" }},
+                        ""frame_end"": {{ ""type"": ""integer"", ""description"": ""Animation: last frame. Default: the scene's."" }},
+                        ""frame_step"": {{ ""type"": ""integer"", ""minimum"": 1, ""description"": ""Animation: every Nth frame. Default: the scene's frame step."" }},
+                        ""frames"": {{ ""type"": ""string"", ""description"": ""Animation: exact frames, e.g. \""1-50, 75\"". Overrides the range."" }},
+                        ""output_dir"": {{ ""type"": ""string"", ""description"": ""Animation: folder for the frames. Default: Documents/BlendFarm Renders/<file>/<date-time>/"" }},
+                        ""file_name"": {{ ""type"": ""string"", ""description"": ""Animation: frame file name with # for the frame number. Default: <file>_####.<ext>"" }},
+                        ""skip_existing"": {{ ""type"": ""boolean"", ""description"": ""Animation: skip frames whose file exists. Default false."" }},
+                        ""encode_mp4"": {{ ""type"": ""boolean"", ""description"": ""Animation: encode the frames into an MP4 when done. Default false."" }},
+                        ""fps"": {{ ""type"": ""integer"", ""minimum"": 1, ""description"": ""MP4 frame rate. Default: the scene's."" }},
+                        ""save_folder"": {{ ""type"": ""string"", ""description"": ""Folder for the saved copy instead of next to the file. Use it when the file's folder isn't writable."" }},
+                        ""blender_port"": {{ ""type"": ""integer"", ""minimum"": 1, ""maximum"": 65535, ""description"": ""Port of the MCP for Blender add-on's server. Default {BlenderLink.DefaultPort}."" }},
+                        ""blender_scene"": {{ ""type"": ""object"", ""description"": ""Used by the BlendFarm add-on in Blender, which saves the copy itself: its description of the saved scene (blend_file, width, height, ...). Agents leave this out."" }}
+                    }}"),
 
                 Tool("list_jobs", "List render jobs",
                     "Jobs in the render queue (newest last) with their state: queued, rendering, completed, failed or cancelled, and progress.",
@@ -529,6 +557,7 @@ Long waits (wait_for_job, connect_nodes, encode_video) send progress notificatio
                     case "inspect_project": return InspectProject(args);
                     case "render_image": return Render(args, false, token);
                     case "render_animation": return Render(args, true, token);
+                    case "render_blender_scene": return RenderBlenderScene(args, token);
                     case "list_jobs": return Task.FromResult(ListJobs(args));
                     case "get_job": return GetJob(args, false, token);
                     case "wait_for_job": return GetJob(args, true, token);
@@ -921,7 +950,8 @@ Long waits (wait_for_job, connect_nodes, encode_video) send progress notificatio
                     warnings.Add("The queue is paused: the job runs after resume_queue.");
             }
 
-            private async Task<McpToolResult> Render(JsonObject args, bool animation, CancellationToken token)
+            private async Task<McpToolResult> Render(JsonObject args, bool animation, CancellationToken token,
+                IEnumerable<string> extraWarnings = null, Action<JsonObject> decorate = null)
             {
                 RenderWindow window = RequireMain();
                 string file = GetString(args, "blend_file", true);
@@ -934,13 +964,103 @@ Long waits (wait_for_job, connect_nodes, encode_video) send progress notificatio
                     await WaitForJob(item, TimeSpan.FromSeconds(wait), token);
 
                 JsonObject result = new JsonObject { ["job"] = JobJson(window, item, true) };
+                decorate?.Invoke(result);
                 List<string> warnings = request.Warnings;
+                if (extraWarnings != null)
+                    warnings.InsertRange(0, extraWarnings);
                 AddQueueWarnings(window, warnings);
                 if (warnings.Count > 0)
                     result["warnings"] = new JsonArray(warnings.Select(x => (JsonNode)x).ToArray());
                 if (!IsDone(item))
                     result["next_step"] = $"Call wait_for_job with job_id \"{item.ID}\" to wait for it.";
                 return McpToolResult.Json(result);
+            }
+
+            private static readonly string[] BlenderSceneOnlyArgs = { "kind", "blender_port", "blender_scene", "save_folder" };
+            private static readonly string[] AnimationOnlyArgs = { "frame_start", "frame_end", "frame_step", "frames", "output_dir", "file_name", "skip_existing", "encode_mp4", "fps" };
+
+            /// <summary>Saves a copy of the scene open in Blender (or takes the one the BlendFarm add-on saved) and renders it like render_image / render_animation</summary>
+            private async Task<McpToolResult> RenderBlenderScene(JsonObject args, CancellationToken token)
+            {
+                string kind = (GetString(args, "kind") ?? "image").ToLowerInvariant();
+                if (kind != "image" && kind != "animation")
+                    throw new ToolArgumentException("kind must be image or animation");
+                bool animation = kind == "animation";
+                int port = GetInt(args, "blender_port", 1, 65535) ?? BlenderLink.DefaultPort;
+                string saveFolder = GetString(args, "save_folder");
+                if (!animation)
+                    foreach (string name in AnimationOnlyArgs)
+                        if (args[name] != null)
+                            throw new ToolArgumentException($"{name} is for animations: pass kind \"animation\".");
+                if (animation && args["output_path"] != null)
+                    throw new ToolArgumentException("Animations save into output_dir (with file_name), not output_path.");
+
+                JsonNode given = args["blender_scene"];
+                JsonObject scene = given != null
+                    ? BlenderLink.ValidateScene(given as JsonObject ?? throw new ToolArgumentException("blender_scene must be an object."))
+                    : await BlenderLink.SaveOpenScene(port, saveFolder != null ? Path.GetFullPath(saveFolder) : null, token);
+                string blendFile = (string)scene["blend_file"];
+
+                //From the start screen: open the main window with the copy
+                if (AgentHost.Main == null && AgentHost.Launcher != null)
+                    await OpenProject(new JsonObject { ["blend_file"] = blendFile });
+                RenderWindow window = RequireMain();
+
+                //The scene's own settings become the project's, so nothing has to be read from the file on a node
+                (OpenBlenderProject project, _) = await window.AgentOpenProject(blendFile);
+                List<string> warnings = new List<string>();
+                string engineName = GetString(scene, "engine");
+                EngineType? engine = BlenderLink.MapEngine(engineName);
+                if (engineName != null && engine == null && GetString(args, "engine") == null)
+                    warnings.Add($"The scene uses the {engineName} engine, which BlendFarm can't render with; it renders with {project.Engine} unless you pass engine.");
+                double? fps = GetDouble(scene, "fps");
+                BlenderPeekResponse peek = new BlenderPeekResponse
+                {
+                    Success = true,
+                    RenderWidth = GetInt(scene, "width") ?? 0,
+                    RenderHeight = GetInt(scene, "height") ?? 0,
+                    FrameStart = GetInt(scene, "frame_start") ?? project.FrameStart,
+                    FrameEnd = GetInt(scene, "frame_end") ?? project.FrameEnd,
+                    Samples = GetInt(scene, "samples") ?? 0,
+                    Scenes = GetStringList(scene, "scenes")?.ToArray() ?? new string[0],
+                    SelectedScene = GetString(scene, "scene"),
+                    Cameras = GetStringList(scene, "cameras")?.ToArray() ?? new string[0],
+                    SelectedCamera = GetString(scene, "camera")
+                };
+                if (peek.Scenes.Length == 0 && peek.SelectedScene != null)
+                    peek.Scenes = new[] { peek.SelectedScene };
+                await window.AgentApplyBlenderScene(project, peek, GetInt(scene, "resolution_percent"), engine,
+                    fps.HasValue ? (int?)Math.Max(1, (int)Math.Round(fps.Value)) : null);
+
+                string versionWarning = BlenderLink.VersionWarning(GetString(scene, "blender_version"), window.Version?.Name);
+                if (versionWarning != null)
+                    warnings.Add(versionWarning);
+                if (peek.SelectedCamera == null && GetString(args, "camera") == null)
+                    warnings.Add("The scene has no active camera: Blender can't render it. Set one in Blender, or pass camera.");
+
+                JsonObject renderArgs = (JsonObject)args.DeepClone();
+                foreach (string name in BlenderSceneOnlyArgs)
+                    renderArgs.Remove(name);
+                renderArgs["blend_file"] = blendFile;
+                int? current = GetInt(scene, "frame_current");
+                if (!animation && renderArgs["frame"] == null && current.HasValue)
+                    renderArgs["frame"] = current.Value;
+                int? step = GetInt(scene, "frame_step");
+                if (animation && renderArgs["frame_step"] == null && renderArgs["frames"] == null && step > 1)
+                    renderArgs["frame_step"] = step.Value;
+
+                JsonObject summary = new JsonObject
+                {
+                    ["saved_copy"] = blendFile,
+                    ["source_file"] = GetString(scene, "source_file"),
+                    ["unsaved_changes_included"] = GetBool(scene, "unsaved_changes") ?? false,
+                    ["blender_version"] = GetString(scene, "blender_version"),
+                    ["farm_blender_version"] = window.Version?.Name,
+                    ["scene"] = peek.SelectedScene,
+                    ["camera"] = peek.SelectedCamera,
+                    ["engine"] = engineName
+                };
+                return await Render(renderArgs, animation, token, warnings, result => result["blender_scene"] = summary);
             }
 
             private static int Scale(int dimension, int percent)

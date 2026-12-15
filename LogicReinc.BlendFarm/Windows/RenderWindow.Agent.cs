@@ -181,6 +181,35 @@ namespace LogicReinc.BlendFarm.Windows
             return peek;
         }
 
+        /// <summary>
+        /// Sets the project's settings from a scene Blender described itself (render_blender_scene), like "Import settings"
+        /// but without a render node: resolution, scale, frame range, samples, engine, frame rate, scenes and cameras.
+        /// </summary>
+        internal Task AgentApplyBlenderScene(OpenBlenderProject project, BlenderPeekResponse scene, int? scale, Shared.EngineType? engine, int? fps) =>
+            Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (scene.RenderWidth > 0) project.RenderWidth = scene.RenderWidth;
+                if (scene.RenderHeight > 0) project.RenderHeight = scene.RenderHeight;
+                if (scale > 0) project.RenderScale = scale.Value;
+                project.FrameStart = scene.FrameStart;
+                project.FrameEnd = scene.FrameEnd;
+                if (scene.Samples > 0) project.Samples = scene.Samples;
+                //Keep OptiX (Cycles on RTX) when the project already uses it
+                if (engine.HasValue && !(engine == Shared.EngineType.Cycles && project.Engine == Shared.EngineType.OptiX))
+                    project.Engine = engine.Value;
+                if (fps > 0) project.EncodingFPS = fps.Value;
+                project.TriggerPropertyChange(
+                    nameof(project.RenderWidth),
+                    nameof(project.RenderHeight),
+                    nameof(project.RenderScale),
+                    nameof(project.FrameStart),
+                    nameof(project.FrameEnd),
+                    nameof(project.Samples),
+                    nameof(project.Engine),
+                    nameof(project.EncodingFPS));
+                LoadMeta(project, scene);
+            });
+
         private RenderNode PeekNode(string session) =>
             Manager.Nodes.ToList().FirstOrDefault(x => x.Connected && x.IsEnabled && x.IsPrepared && x.IsSessionSynced(session));
 
