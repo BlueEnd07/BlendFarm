@@ -13,7 +13,8 @@ namespace LogicReinc.BlendFarm.Agent
     /// MCP "Streamable HTTP" endpoint on this computer only (loopback), at http://127.0.0.1:{port}/mcp.
     /// Listening on loopback needs no admin rights and no firewall rule, and nothing on the network can reach it.
     /// Requests from web pages (a foreign Origin or Host header) are refused, so a website can't drive the farm.
-    /// Answers with plain JSON (no server-sent events): every tool replies once.
+    /// Answers with plain JSON, except a tool call that asks for progress (a progressToken) from a client that accepts
+    /// text/event-stream: that one gets a short server-sent-event stream with notifications/progress and then the result.
     /// </summary>
     public sealed class McpHttpServer : IDisposable
     {
@@ -115,6 +116,12 @@ namespace LogicReinc.BlendFarm.Agent
                         HttpRequest request = await HttpRequest.Read(reader, token);
                         if (request == null)
                             return;
+                        if (IsStreamingCall(request))
+                        {
+                            //The stream ends with the connection: the client opens a new one for the next request
+                            await HandleStreaming(request, stream, token);
+                            return;
+                        }
                         HttpResponse response = await Handle(request, token);
                         bool keepAlive = request.KeepAlive && response.KeepAlive;
                         await response.Write(stream, keepAlive, token);
@@ -131,6 +138,54 @@ namespace LogicReinc.BlendFarm.Agent
                     //Connection dropped or app shutting down
                 }
             }
+        }
+
+        private bool IsStreamingCall(HttpRequest request)
+        {
+            if (request.Method != "POST" || !IsLocalHost(request.GetHeader("Host")))
+                return false;
+            string origin = request.GetHeader("Origin");
+            if (!string.IsNullOrEmpty(origin) && !IsLocalOrigin(origin))
+                return false;
+            string path = request.Path;
+            int query = path.IndexOf('?');
+            if (query >= 0)
+                path = path.Substring(0, query);
+            path = path.TrimEnd('/');
+            if (path != "/mcp" && path != "")
+                return false;
+            string accept = request.GetHeader("Accept") ?? "";
+            if (accept.IndexOf("text/event-stream", StringComparison.OrdinalIgnoreCase) < 0)
+                return false;
+            return McpProtocol.WantsProgress(Encoding.UTF8.GetString(request.Body ?? Array.Empty<byte>()));
+        }
+
+        private async Task HandleStreaming(HttpRequest request, Stream stream, CancellationToken token)
+        {
+            string head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+            byte[] headBytes = Encoding.ASCII.GetBytes(head);
+            SemaphoreSlim writeLock = new SemaphoreSlim(1, 1);
+            async Task WriteEvent(string json)
+            {
+                byte[] data = Encoding.UTF8.GetBytes("event: message\ndata: " + json.Replace("\r", "").Replace("\n", "") + "\n\n");
+                await writeLock.WaitAsync(token);
+                try
+                {
+                    await stream.WriteAsync(data, 0, data.Length, token);
+                    await stream.FlushAsync(token);
+                }
+                finally
+                {
+                    writeLock.Release();
+                }
+            }
+
+            await stream.WriteAsync(headBytes, 0, headBytes.Length, token);
+            await stream.FlushAsync(token);
+            string body = Encoding.UTF8.GetString(request.Body ?? Array.Empty<byte>());
+            string reply = await _protocol.HandleAsync(body, token, WriteEvent);
+            if (reply != null)
+                await WriteEvent(reply);
         }
 
         private async Task<HttpResponse> Handle(HttpRequest request, CancellationToken token)

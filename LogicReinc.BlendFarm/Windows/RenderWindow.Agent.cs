@@ -290,6 +290,35 @@ namespace LogicReinc.BlendFarm.Windows
                 AddActivityLog("Agent resumed the queue");
             });
 
+        /// <summary>Saves (or replaces) a user preset and refreshes the preset list, keeping the current choice</summary>
+        internal Task AgentSavePreset(RenderPreset preset) =>
+            Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                BlendFarmSettings settings = BlendFarmSettings.Instance;
+                settings.UserPresets ??= new List<RenderPreset>();
+                if (!RenderPreset.Upsert(settings.UserPresets, preset))
+                    throw new ToolArgumentException("That preset name can't be used.");
+                settings.TrySave();
+                if (_presetSelect != null)
+                    ReloadPresets((_presetSelect.SelectedItem as RenderPreset)?.Name);
+                AddActivityLog($"Agent saved preset \"{preset.Name}\"", ActivityLogType.Success);
+            });
+
+        internal Task AgentDeletePreset(string name) =>
+            Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                BlendFarmSettings settings = BlendFarmSettings.Instance;
+                if (!RenderPreset.Remove(settings.UserPresets, name))
+                    return;
+                settings.TrySave();
+                if (_presetSelect != null)
+                {
+                    string selected = (_presetSelect.SelectedItem as RenderPreset)?.Name;
+                    ReloadPresets(string.Equals(selected, name, StringComparison.OrdinalIgnoreCase) ? null : selected);
+                }
+                AddActivityLog($"Agent deleted preset \"{name}\"");
+            });
+
         internal Task<List<RenderActivityLogEntry>> AgentActivityLog() =>
             Dispatcher.UIThread.InvokeAsync(() => ActivityLog.ToList());
 

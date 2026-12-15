@@ -85,14 +85,49 @@ An agent on a **different** computer can't reach the HTTP endpoint (it only list
 | `pause_queue` / `resume_queue` | Pause (optionally stopping the current job) or resume the queue. |
 | `get_activity_log` | Recent activity log lines, optionally only warnings and errors. |
 | `view_image` | Show any PNG/JPEG/BMP/WebP on this computer to the agent, scaled down. |
+| `list_presets` / `save_preset` / `delete_preset` | The render presets (built-in Preview and Final, plus your own). Every render tool takes `preset`; arguments given next to it override it. Presets saved by an agent appear in BlendFarm's preset list. |
+| `encode_video` | Encode an animation job's frames, or any folder of numbered frames, into an H.264 MP4 with ffmpeg. Returns the video's path. |
+| `estimate_render` | How long a render would take on the connected nodes, and with `watts_per_node` and `price_per_kwh` the electricity used and its cost. Nothing is rendered. |
+| `render_folder` | Queue a render (still or animation) of every `.blend` in a folder, optionally its subfolders, with the same settings. Each file gets its own output folder. |
 
 Settings an agent leaves out come from the `.blend` file. Without an output path, renders are saved to `Documents\BlendFarm Renders\<project>\`.
+
+### How estimates work
+
+Render time grows roughly with pixels × samples × frames. `estimate_render` scales from the last renders of the **same file** when there are some (confidence "medium", range about −25% to +40%). Otherwise it uses earlier renders of other files, or the speed the nodes measured on recent renders (confidence "low", can be off by 3× either way, because scenes differ in how heavy they are). For a good estimate of a long animation, render one quick draft frame first (`preset: "Preview"`), then estimate.
+
+The cost is `hours × nodes × watts_per_node ÷ 1000 × price_per_kwh`. BlendFarm can't measure power, so `watts_per_node` is your guess: a desktop with a GPU rendering draws about 300–600 W.
+
+## Progress
+
+`wait_for_job`, `connect_nodes`, `encode_video`, `render_folder`, and renders with `wait_seconds` send `notifications/progress` while they run, when the agent asks for progress (a `progressToken`). Over HTTP the reply is then a short `text/event-stream` with the progress messages followed by the result. The `--mcp` command passes them through. Clients that don't ask for progress get the plain answer as before.
+
+## Resources
+
+The same information is also available as read-only MCP resources, for clients that show or attach resources:
+
+| URI | Contents |
+| --- | --- |
+| `blendfarm://status` | Same as `get_status` |
+| `blendfarm://nodes` | Same as `list_nodes` |
+| `blendfarm://queue` | Same as `list_jobs` |
+| `blendfarm://presets` | Same as `list_presets` |
+| `blendfarm://log` | The last 100 activity log lines (text) |
+| `blendfarm://jobs/{job_id}` | Same as `get_job` |
 
 ## Example
 
 > Render `D:\Projects\kitchen.blend` at 50% with 64 samples from the `CloseUp` camera, then show me the result.
 
 The agent calls `render_image` with `resolution_percent: 50, samples: 64, camera: "CloseUp"`, then `wait_for_job` with `include_preview: true`, and gets the finished image back.
+
+> How long would the whole kitchen animation take at full quality, and what would it cost at ₹8 per kWh?
+
+The agent calls `estimate_render` with `kind: "animation", watts_per_node: 450, price_per_kwh: 8, currency: "INR"`.
+
+> Render a preview of every file in `D:\Projects\Clients\Acme` and make an MP4 of the turntable when it's done.
+
+The agent calls `render_folder` with `preset: "Preview"`, then `encode_video` with the animation job's `job_id`.
 
 ## Security
 

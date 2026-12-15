@@ -25,7 +25,8 @@ namespace LogicReinc.BlendFarm.Tests
             {
                 new McpTool { Name = "echo", Description = "Echoes", InputSchema = new JsonObject { ["type"] = "object", ["properties"] = new JsonObject() }, ReadOnly = true },
                 new McpTool { Name = "fails", Description = "Throws" },
-                new McpTool { Name = "bad_args", Description = "Rejects its arguments" }
+                new McpTool { Name = "bad_args", Description = "Rejects its arguments" },
+                new McpTool { Name = "slow", Description = "Reports progress" }
             };
             public Task<McpToolResult> CallAsync(string name, JsonObject arguments, CancellationToken token)
             {
@@ -34,8 +35,29 @@ namespace LogicReinc.BlendFarm.Tests
                 {
                     case "echo": return Task.FromResult(McpToolResult.Text("echo:" + arguments["text"]));
                     case "fails": throw new InvalidOperationException("boom");
+                    case "slow":
+                        McpProgress.Report(1, 3, "one");
+                        McpProgress.Report(1, 3, "one"); //a repeat is dropped
+                        McpProgress.Report(2, 3, "two");
+                        McpProgress.Report(3, 3, "three");
+                        McpProgress.Report(3, 3, "finished"); //would pass the total: dropped
+                        return Task.FromResult(McpToolResult.Text("done"));
                     default: throw new ToolArgumentException("width must be at least 1");
                 }
+            }
+        }
+
+        private class FakeResourceHost : FakeHost, IMcpResourceHost
+        {
+            public IReadOnlyList<McpResource> Resources { get; } = new List<McpResource> { new McpResource { Uri = "test://a", Name = "a" } };
+            public IReadOnlyList<McpResourceTemplate> ResourceTemplates { get; } = new List<McpResourceTemplate> { new McpResourceTemplate { UriTemplate = "test://items/{id}", Name = "item" } };
+            public Task<(string Text, string MimeType)> ReadResourceAsync(string uri, CancellationToken token)
+            {
+                if (uri == "test://a")
+                    return Task.FromResult(("{\"a\":1}", "application/json"));
+                if (uri == "test://broken")
+                    throw new ToolArgumentException("not running");
+                throw new McpResourceNotFoundException(uri);
             }
         }
 
@@ -77,7 +99,7 @@ namespace LogicReinc.BlendFarm.Tests
             McpProtocol protocol = new McpProtocol(new FakeHost());
             JsonObject reply = Call(protocol, @"{""jsonrpc"":""2.0"",""id"":2,""method"":""tools/list""}");
             JsonArray tools = (JsonArray)reply["result"]["tools"];
-            Assert.AreEqual(3, tools.Count);
+            Assert.AreEqual(4, tools.Count);
             Assert.AreEqual("echo", (string)tools[0]["name"]);
             Assert.AreEqual("object", (string)tools[0]["inputSchema"]["type"]);
             Assert.IsTrue((bool)tools[0]["annotations"]["readOnlyHint"]);
@@ -114,6 +136,58 @@ namespace LogicReinc.BlendFarm.Tests
             Assert.AreEqual(McpProtocol.ParseError, (int)reply["error"]["code"]);
 
             Assert.AreEqual(3, host.Calls.Count);
+        }
+
+        [TestMethod]
+        public void Progress_SentOnlyWhenAskedFor()
+        {
+            McpProtocol protocol = new McpProtocol(new FakeHost());
+            List<string> sent = new List<string>();
+            string withToken = @"{""jsonrpc"":""2.0"",""id"":1,""method"":""tools/call"",""params"":{""name"":""slow"",""_meta"":{""progressToken"":""p1""}}}";
+            string reply = protocol.HandleAsync(withToken, default, x => { sent.Add(x); return Task.CompletedTask; }).GetAwaiter().GetResult();
+            Assert.AreEqual("done", (string)JsonNode.Parse(reply)["result"]["content"][0]["text"]);
+            Assert.AreEqual(3, sent.Count);
+            JsonNode first = JsonNode.Parse(sent[0]);
+            Assert.AreEqual("notifications/progress", (string)first["method"]);
+            Assert.AreEqual("p1", (string)first["params"]["progressToken"]);
+            Assert.AreEqual(1, (double)first["params"]["progress"]);
+            Assert.AreEqual(3, (double)first["params"]["total"]);
+            Assert.AreEqual("one", (string)first["params"]["message"]);
+            Assert.AreEqual("three", (string)JsonNode.Parse(sent[2])["params"]["message"]);
+            Assert.IsTrue(McpProtocol.WantsProgress(withToken));
+
+            //No token, or no way to send: nothing is sent and nothing breaks
+            sent.Clear();
+            protocol.HandleAsync(@"{""jsonrpc"":""2.0"",""id"":2,""method"":""tools/call"",""params"":{""name"":""slow""}}", default, x => { sent.Add(x); return Task.CompletedTask; }).GetAwaiter().GetResult();
+            Assert.AreEqual(0, sent.Count);
+            Assert.AreEqual("done", (string)Call(protocol, withToken)["result"]["content"][0]["text"]);
+            Assert.IsNull(McpProgress.Current);
+        }
+
+        [TestMethod]
+        public void Resources_ListReadAndErrors()
+        {
+            McpProtocol protocol = new McpProtocol(new FakeResourceHost());
+            JsonObject init = Call(protocol, @"{""jsonrpc"":""2.0"",""id"":1,""method"":""initialize"",""params"":{}}");
+            Assert.IsNotNull(init["result"]["capabilities"]["resources"]);
+
+            JsonObject list = Call(protocol, @"{""jsonrpc"":""2.0"",""id"":2,""method"":""resources/list""}");
+            Assert.AreEqual("test://a", (string)list["result"]["resources"][0]["uri"]);
+            JsonObject templates = Call(protocol, @"{""jsonrpc"":""2.0"",""id"":3,""method"":""resources/templates/list""}");
+            Assert.AreEqual("test://items/{id}", (string)templates["result"]["resourceTemplates"][0]["uriTemplate"]);
+
+            JsonObject read = Call(protocol, @"{""jsonrpc"":""2.0"",""id"":4,""method"":""resources/read"",""params"":{""uri"":""test://a""}}");
+            Assert.AreEqual("{\"a\":1}", (string)read["result"]["contents"][0]["text"]);
+            Assert.AreEqual("test://a", (string)read["result"]["contents"][0]["uri"]);
+
+            JsonObject missing = Call(protocol, @"{""jsonrpc"":""2.0"",""id"":5,""method"":""resources/read"",""params"":{""uri"":""test://zzz""}}");
+            Assert.AreEqual(McpProtocol.ResourceNotFound, (int)missing["error"]["code"]);
+            JsonObject broken = Call(protocol, @"{""jsonrpc"":""2.0"",""id"":6,""method"":""resources/read"",""params"":{""uri"":""test://broken""}}");
+            Assert.AreEqual("not running", (string)broken["error"]["message"]);
+
+            //A host without resources doesn't advertise them
+            JsonObject plain = Call(new McpProtocol(new FakeHost()), @"{""jsonrpc"":""2.0"",""id"":1,""method"":""initialize"",""params"":{}}");
+            Assert.IsNull(plain["result"]["capabilities"]["resources"]);
         }
 
         [TestMethod]
@@ -234,6 +308,35 @@ namespace LogicReinc.BlendFarm.Tests
         }
 
         [TestMethod]
+        public async Task Http_StreamsProgressAsEvents()
+        {
+            using McpHttpServer server = new McpHttpServer(new McpProtocol(new FakeHost()), 0);
+            server.Start();
+            using HttpClient http = new HttpClient();
+            HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Post, server.Endpoint)
+            {
+                Content = new StringContent(@"{""jsonrpc"":""2.0"",""id"":7,""method"":""tools/call"",""params"":{""name"":""slow"",""_meta"":{""progressToken"":5}}}", Encoding.UTF8, "application/json")
+            };
+            request.Headers.Accept.ParseAdd("application/json");
+            request.Headers.Accept.ParseAdd("text/event-stream");
+            HttpResponseMessage response = await http.SendAsync(request);
+            Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+            Assert.AreEqual("text/event-stream", response.Content.Headers.ContentType.MediaType);
+            List<JsonNode> events = (await response.Content.ReadAsStringAsync())
+                .Split("\n").Where(x => x.StartsWith("data: ")).Select(x => JsonNode.Parse(x.Substring(6))).ToList();
+            Assert.AreEqual(4, events.Count);
+            Assert.AreEqual("notifications/progress", (string)events[0]["method"]);
+            Assert.AreEqual(5, (int)events[0]["params"]["progressToken"]);
+            Assert.AreEqual(7, (int)events[3]["id"]);
+            Assert.AreEqual("done", (string)events[3]["result"]["content"][0]["text"]);
+
+            //Without text/event-stream in Accept the same call is plain JSON
+            HttpResponseMessage plain = await http.PostAsync(server.Endpoint,
+                new StringContent(@"{""jsonrpc"":""2.0"",""id"":8,""method"":""tools/call"",""params"":{""name"":""slow"",""_meta"":{""progressToken"":5}}}", Encoding.UTF8, "application/json"));
+            Assert.AreEqual("application/json", plain.Content.Headers.ContentType.MediaType);
+        }
+
+        [TestMethod]
         public void Http_PortInUseFails()
         {
             using McpHttpServer first = new McpHttpServer(new McpProtocol(new FakeHost()), 0);
@@ -301,6 +404,115 @@ namespace LogicReinc.BlendFarm.Tests
             JsonObject reply = Call(live, @"{""jsonrpc"":""2.0"",""id"":1,""method"":""tools/call"",""params"":{""name"":""list_jobs"",""arguments"":{}}}");
             Assert.IsTrue((bool)reply["result"]["isError"]);
             StringAssert.Contains((string)reply["result"]["content"][0]["text"], "BlendFarm");
+        }
+
+        [TestMethod]
+        public void Catalogue_NewToolsAndResources()
+        {
+            IReadOnlyList<McpTool> tools = AgentTools.Definitions;
+            foreach (string name in new[] { "list_presets", "save_preset", "delete_preset", "encode_video", "estimate_render", "render_folder" })
+                Assert.IsTrue(tools.Any(x => x.Name == name), name);
+            JsonObject folder = (JsonObject)tools.First(x => x.Name == "render_folder").InputSchema["properties"];
+            Assert.IsFalse(folder.ContainsKey("blend_file"));
+            Assert.IsTrue(folder.ContainsKey("folder") && folder.ContainsKey("preset") && folder.ContainsKey("frame_start"));
+            Assert.AreEqual("folder", (string)tools.First(x => x.Name == "render_folder").InputSchema["required"][0]);
+            JsonObject estimate = (JsonObject)tools.First(x => x.Name == "estimate_render").InputSchema["properties"];
+            Assert.IsFalse(estimate.ContainsKey("wait_seconds"));
+            Assert.IsTrue(estimate.ContainsKey("watts_per_node") && estimate.ContainsKey("blend_file"));
+            Assert.IsTrue(tools.First(x => x.Name == "estimate_render").ReadOnly);
+
+            foreach (McpResource resource in AgentTools.ResourceList)
+                Assert.IsTrue(AgentTools.IsKnownResource(resource.Uri), resource.Uri);
+            Assert.IsTrue(AgentTools.IsKnownResource("blendfarm://jobs/abc123"));
+            Assert.IsFalse(AgentTools.IsKnownResource("blendfarm://jobs/"));
+            Assert.IsFalse(AgentTools.IsKnownResource("blendfarm://secrets"));
+
+            McpProtocol live = new McpProtocol(new AgentTools.LiveHost());
+            JsonObject list = Call(live, @"{""jsonrpc"":""2.0"",""id"":1,""method"":""resources/list""}");
+            Assert.AreEqual(AgentTools.ResourceList.Count, ((JsonArray)list["result"]["resources"]).Count);
+            JsonObject unknown = Call(live, @"{""jsonrpc"":""2.0"",""id"":2,""method"":""resources/read"",""params"":{""uri"":""blendfarm://nope""}}");
+            Assert.AreEqual(McpProtocol.ResourceNotFound, (int)unknown["error"]["code"]);
+        }
+
+        [TestMethod]
+        public void Estimator_ScalesFromHistoryThenNodes()
+        {
+            var nodes = new List<RenderEstimator.NodeSpeed> { new RenderEstimator.NodeSpeed { PixelsPerMs = 50 }, new RenderEstimator.NodeSpeed { PixelsPerMs = 50, StartupMs = 2000 } };
+            var history = new List<RenderEstimator.PastJob>
+            {
+                new RenderEstimator.PastJob { SameFile = false, Pixels = 1000000, Samples = 100, Frames = 1, Seconds = 999 },
+                //This file: 1 MP at 64 samples took 32 s
+                new RenderEstimator.PastJob { SameFile = true, Pixels = 1000000, Samples = 64, Frames = 1, Seconds = 32 }
+            };
+
+            //Twice the pixels, twice the samples, 10 frames: 4 x 10 x 32 s
+            RenderEstimate same = RenderEstimator.Estimate(history, nodes, 2000000, 128, 10);
+            Assert.AreEqual(1280, same.Seconds, 0.01);
+            Assert.AreEqual("medium", same.Confidence);
+
+            //Only other files: low confidence
+            history.RemoveAt(1);
+            RenderEstimate other = RenderEstimator.Estimate(history, nodes, 1000000, 100, 1);
+            Assert.AreEqual(999, other.Seconds, 0.01);
+            Assert.AreEqual("low", other.Confidence);
+
+            //No history: node speed, 100 px/ms in total plus the average start-up
+            RenderEstimate fromNodes = RenderEstimator.Estimate(null, nodes, 1000000, 64, 1);
+            Assert.AreEqual(10 + 1, fromNodes.Seconds, 0.01);
+
+            Assert.IsNull(RenderEstimator.Estimate(history, new List<RenderEstimator.NodeSpeed>(), 1000, 1, 1));
+            Assert.IsNull(RenderEstimator.Estimate(null, new List<RenderEstimator.NodeSpeed> { new RenderEstimator.NodeSpeed() }, 1000, 1, 1));
+        }
+
+        [TestMethod]
+        public void Estimator_ReadableDurations()
+        {
+            Assert.AreEqual("45 s", RenderEstimator.Readable(45));
+            Assert.AreEqual("1 min", RenderEstimator.Readable(59.7));
+            Assert.AreEqual("12 min", RenderEstimator.Readable(720));
+            Assert.AreEqual("1 h", RenderEstimator.Readable(3599));
+            Assert.AreEqual("1 h 20 min", RenderEstimator.Readable(4800));
+            Assert.AreEqual("2 d 3 h", RenderEstimator.Readable(51 * 3600));
+        }
+
+        [TestMethod]
+        public void Video_FindsFramesInNumberOrder()
+        {
+            string folder = Path.Combine(Path.GetTempPath(), "bf-frames-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(folder);
+            try
+            {
+                foreach (string name in new[] { "shot_10.png", "shot_2.png", "shot_1.png", "other_1.jpg", "notes.txt", "shot.mp4" })
+                    File.WriteAllText(Path.Combine(folder, name), "x");
+                (List<string> frames, string stem) = AgentVideo.FindFrames(folder);
+                CollectionAssert.AreEqual(new[] { "shot_1.png", "shot_2.png", "shot_10.png" }, frames.Select(Path.GetFileName).ToArray());
+                Assert.AreEqual("shot", stem);
+            }
+            finally
+            {
+                Directory.Delete(folder, true);
+            }
+            Assert.AreEqual("shot", AgentVideo.StemFromPattern("shot_####.png"));
+            Assert.IsNull(AgentVideo.StemFromPattern("####.png"));
+            Assert.IsNull(AgentVideo.StemFromPattern("{scene}_####.png"));
+        }
+
+        [TestMethod]
+        public void Folder_FindsBlendFilesOnly()
+        {
+            string folder = Path.Combine(Path.GetTempPath(), "bf-blends-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Path.Combine(folder, "sub"));
+            try
+            {
+                foreach (string name in new[] { "b.blend", "a.BLEND", "a.blend1", "readme.txt", Path.Combine("sub", "c.blend") })
+                    File.WriteAllText(Path.Combine(folder, name), "x");
+                CollectionAssert.AreEqual(new[] { "a.BLEND", "b.blend" }, AgentTools.FindBlendFiles(folder, false).Select(Path.GetFileName).ToArray());
+                Assert.AreEqual(3, AgentTools.FindBlendFiles(folder, true).Count);
+            }
+            finally
+            {
+                Directory.Delete(folder, true);
+            }
         }
 
         [TestMethod]

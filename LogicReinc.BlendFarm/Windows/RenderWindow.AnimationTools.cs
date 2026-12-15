@@ -174,7 +174,7 @@ namespace LogicReinc.BlendFarm.Windows
                 }
             });
         }
-        private static string FindFfmpeg(string configured)
+        internal static string FindFfmpeg(string configured)
         {
             if (!string.IsNullOrWhiteSpace(configured)) return File.Exists(configured) ? Path.GetFullPath(configured) : null;
             foreach (string directory in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator))

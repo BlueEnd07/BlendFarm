@@ -25,11 +25,16 @@ namespace LogicReinc.BlendFarm.Agent
         public const string Instructions =
 @"BlendFarm renders Blender .blend files across the computers (render nodes) on this network. It runs on the user's computer; file paths are paths on that computer.
 Typical flow: get_status -> open_project (if BlendFarm is on its start screen) -> connect_nodes (if no node is connected) -> inspect_project (scenes, cameras, resolution, frame range) -> render_image or render_animation -> wait_for_job -> get_job with include_preview, or view_image.
-Renders go into BlendFarm's render queue, which the user sees in the app: they run one after another. Settings you leave out come from the .blend file. Outputs default to Documents/BlendFarm Renders/<project>.";
+Renders go into BlendFarm's render queue, which the user sees in the app: they run one after another. Settings you leave out come from the .blend file (or from a preset: list_presets). Outputs default to Documents/BlendFarm Renders/<project>.
+Before a long render, estimate_render says roughly how long it takes on the connected nodes (and what it costs in electricity when given watts and a price). render_folder queues every .blend in a folder. encode_video turns rendered frames into an MP4.
+Long waits (wait_for_job, connect_nodes, encode_video) send progress notifications when the client asks for them. Status, nodes, queue, presets and the log can also be read as resources (blendfarm://...).";
 
         private const string NotReadyHint = "Blender is still being installed on the connected node(s) (list_nodes shows blender_ready). A job that starts before that fails with \"No ready nodes available\": then call retry_job.";
 
         private static readonly string[] Denoisers = { "Inherit", "None", "NLM", "OPTIX", "OPENIMAGEDENOISE" };
+
+        private static string FormatEnum => string.Join(",", ImageFormats.Formats.Select(x => "\"" + x + "\""));
+        private static string StrategyEnum => string.Join(",", Enum.GetNames(typeof(RenderStrategy)).Select(x => "\"" + x + "\""));
 
         public static IReadOnlyList<McpTool> Definitions { get; } = BuildDefinitions();
 
@@ -54,6 +59,7 @@ Renders go into BlendFarm's render queue, which the user sees in the app: they r
             return $@"
         ""blend_file"": {{ ""type"": ""string"", ""description"": ""Absolute path of the .blend file on the computer running BlendFarm. Opened automatically if it isn't open yet."" }},
         {frame}
+        ""preset"": {{ ""type"": ""string"", ""description"": ""Name of a render preset (list_presets) to start from; the other arguments override it."" }},
         ""width"": {{ ""type"": ""integer"", ""minimum"": 1, ""description"": ""Output width in pixels (before resolution_percent). Default: from the .blend."" }},
         ""height"": {{ ""type"": ""integer"", ""minimum"": 1, ""description"": ""Output height in pixels (before resolution_percent). Default: from the .blend."" }},
         ""resolution_percent"": {{ ""type"": ""integer"", ""minimum"": 1, ""maximum"": 1000, ""description"": ""Scale applied to width and height, e.g. 25 for a quick draft. Default: the project's setting (normally 100)."" }},
@@ -194,7 +200,128 @@ Renders go into BlendFarm's render queue, which the user sees in the app: they r
                         ""path"": { ""type"": ""string"", ""description"": ""Absolute path of the image file"" },
                         ""preview_size"": { ""type"": ""integer"", ""minimum"": 64, ""maximum"": 2048, ""description"": ""Longest side in pixels. Default 1024."" }
                     }, ""required"": [""path""] }", readOnly: true),
+
+                Tool("list_presets", "List render presets",
+                    "The render presets: the built-in Preview and Final ones and the user's own. Pass a preset's name as preset to render_image, render_animation, render_folder or estimate_render.",
+                    @"{ ""type"": ""object"", ""properties"": {} }", readOnly: true),
+
+                Tool("save_preset", "Save a render preset",
+                    "Saves a named render preset (replacing one with the same name). Only the values given are stored; the rest are left to the .blend file when the preset is used. The preset also shows up in BlendFarm's preset list.",
+                    $@"{{ ""type"": ""object"", ""properties"": {{
+                        ""name"": {{ ""type"": ""string"" }},
+                        ""width"": {{ ""type"": ""integer"", ""minimum"": 1 }},
+                        ""height"": {{ ""type"": ""integer"", ""minimum"": 1 }},
+                        ""resolution_percent"": {{ ""type"": ""integer"", ""minimum"": 1, ""maximum"": 1000 }},
+                        ""samples"": {{ ""type"": ""integer"", ""minimum"": 1 }},
+                        ""engine"": {{ ""type"": ""string"", ""enum"": [""Cycles"", ""Eevee"", ""OptiX""] }},
+                        ""denoiser"": {{ ""type"": ""string"", ""enum"": [""Inherit"", ""None"", ""NLM"", ""OPTIX"", ""OPENIMAGEDENOISE""] }},
+                        ""format"": {{ ""type"": ""string"", ""enum"": [{FormatEnum}] }},
+                        ""strategy"": {{ ""type"": ""string"", ""enum"": [{StrategyEnum}] }},
+                        ""chunk_size"": {{ ""type"": ""integer"", ""minimum"": 16 }}
+                    }}, ""required"": [""name""] }}"),
+
+                Tool("delete_preset", "Delete a render preset",
+                    "Deletes one of the user's render presets. Built-in presets can't be deleted.",
+                    @"{ ""type"": ""object"", ""properties"": {
+                        ""name"": { ""type"": ""string"" }
+                    }, ""required"": [""name""] }", destructive: true),
+
+                Tool("encode_video", "Encode frames to MP4",
+                    "Encodes rendered frames into an H.264 MP4 with ffmpeg: the frames of an animation job, or the numbered images in a folder. Waits for ffmpeg to finish (with progress) and returns the video's path.",
+                    $@"{{ ""type"": ""object"", ""properties"": {{
+                        ""job_id"": {{ ""type"": ""string"", ""description"": ""An animation job whose frames to encode."" }},
+                        ""folder"": {{ ""type"": ""string"", ""description"": ""Instead of job_id: a folder of numbered frames (e.g. shot_0001.png ...), encoded in frame-number order."" }},
+                        ""fps"": {{ ""type"": ""integer"", ""minimum"": 1, ""maximum"": 240, ""description"": ""Frame rate. Default: the job's / project's, else 24."" }},
+                        ""output_path"": {{ ""type"": ""string"", ""description"": ""Where to write the .mp4. Default: next to the frames, named after them."" }},
+                        ""timeout_seconds"": {{ ""type"": ""integer"", ""minimum"": 5, ""maximum"": {MaxWaitSeconds}, ""description"": ""Stop waiting after this long (ffmpeg keeps going). Default 600."" }}
+                    }} }}"),
+
+                WithExtra(Tool("estimate_render", "Estimate render time and cost",
+                    "Estimates how long a render would take on the connected, enabled nodes, from the speed they showed on earlier renders (best: earlier jobs of the same file). With watts_per_node and price_per_kwh it also estimates the electricity used and its cost. Nothing is rendered.",
+                    $@"{{ ""type"": ""object"", ""properties"": {{
+                        {RenderProperties(false)}
+                    }}, ""required"": [""blend_file""] }}", readOnly: true),
+                    new[] { "wait_seconds", "strategy", "chunk_size", "format" },
+                    $@"{{
+                        ""kind"": {{ ""type"": ""string"", ""enum"": [""image"", ""animation""], ""description"": ""Default image."" }},
+                        ""frame_start"": {{ ""type"": ""integer"", ""description"": ""Animation: first frame. Default: from the .blend."" }},
+                        ""frame_end"": {{ ""type"": ""integer"", ""description"": ""Animation: last frame. Default: from the .blend."" }},
+                        ""frame_step"": {{ ""type"": ""integer"", ""minimum"": 1 }},
+                        ""frames"": {{ ""type"": ""string"", ""description"": ""Animation: exact frames, e.g. \""1-50, 75\"""" }},
+                        ""watts_per_node"": {{ ""type"": ""number"", ""minimum"": 1, ""description"": ""Average power one node draws while rendering, in watts (a desktop with a GPU: 300-600)."" }},
+                        ""price_per_kwh"": {{ ""type"": ""number"", ""minimum"": 0, ""description"": ""Electricity price per kWh."" }},
+                        ""currency"": {{ ""type"": ""string"", ""description"": ""Currency of price_per_kwh, e.g. INR, USD. Only used in the answer."" }}
+                    }}"),
+
+                WithExtra(Tool("render_folder", "Render every .blend in a folder",
+                    "Queues a render of every .blend file in a folder (optionally its subfolders), one job per file, with the same settings. Each file's output goes into its own subfolder. Returns the jobs; use wait_for_job / list_jobs to follow them.",
+                    $@"{{ ""type"": ""object"", ""properties"": {{
+                        {RenderProperties(false)}
+                    }} }}"),
+                    new[] { "blend_file", "wait_seconds" },
+                    $@"{{
+                        ""folder"": {{ ""type"": ""string"", ""description"": ""Absolute path of the folder with the .blend files"" }},
+                        ""recursive"": {{ ""type"": ""boolean"", ""description"": ""Include subfolders. Default false."" }},
+                        ""kind"": {{ ""type"": ""string"", ""enum"": [""image"", ""animation""], ""description"": ""A still of each file (default) or each file's animation."" }},
+                        ""frame_start"": {{ ""type"": ""integer"", ""description"": ""Animation: first frame. Default: each file's own."" }},
+                        ""frame_end"": {{ ""type"": ""integer"", ""description"": ""Animation: last frame. Default: each file's own."" }},
+                        ""frame_step"": {{ ""type"": ""integer"", ""minimum"": 1 }},
+                        ""frames"": {{ ""type"": ""string"" }},
+                        ""encode_mp4"": {{ ""type"": ""boolean"", ""description"": ""Animation: encode each file's frames to MP4. Default false."" }},
+                        ""fps"": {{ ""type"": ""integer"", ""minimum"": 1 }},
+                        ""output_dir"": {{ ""type"": ""string"", ""description"": ""Root folder; each file renders into <output_dir>/<file name>/. Default: Documents/BlendFarm Renders/<file name>/"" }},
+                        ""max_files"": {{ ""type"": ""integer"", ""minimum"": 1, ""maximum"": {MaxFolderFiles}, ""description"": ""Refuse folders with more files than this. Default 50."" }}
+                    }}", required: new[] { "folder" }),
             };
+        }
+
+        public const int MaxFolderFiles = 200;
+
+        #region Resources
+
+        public const string ResourcePrefix = "blendfarm://";
+        public const string JobResourcePrefix = ResourcePrefix + "jobs/";
+
+        public static IReadOnlyList<McpResource> ResourceList { get; } = new List<McpResource>
+        {
+            new McpResource { Uri = ResourcePrefix + "status", Name = "status", Title = "Farm status", Description = "Same as get_status: screen, Blender version, nodes, queue and the job that is rendering." },
+            new McpResource { Uri = ResourcePrefix + "nodes", Name = "nodes", Title = "Render nodes", Description = "Same as list_nodes: every render node with its connection, device, hardware and speed." },
+            new McpResource { Uri = ResourcePrefix + "queue", Name = "queue", Title = "Render queue", Description = "Same as list_jobs: every job in the queue with its state and progress." },
+            new McpResource { Uri = ResourcePrefix + "presets", Name = "presets", Title = "Render presets", Description = "Same as list_presets: built-in and user render presets." },
+            new McpResource { Uri = ResourcePrefix + "log", Name = "log", Title = "Activity log", Description = "The last 100 lines of BlendFarm's activity log.", MimeType = "text/plain" }
+        };
+
+        public static IReadOnlyList<McpResourceTemplate> ResourceTemplateList { get; } = new List<McpResourceTemplate>
+        {
+            new McpResourceTemplate { UriTemplate = JobResourcePrefix + "{job_id}", Name = "job", Title = "Render job", Description = "Same as get_job: one job's state, progress, settings, output files and errors." }
+        };
+
+        public static bool IsKnownResource(string uri)
+        {
+            if (string.IsNullOrEmpty(uri))
+                return false;
+            if (ResourceList.Any(x => string.Equals(x.Uri, uri, StringComparison.OrdinalIgnoreCase)))
+                return true;
+            return uri.StartsWith(JobResourcePrefix, StringComparison.OrdinalIgnoreCase) && uri.Length > JobResourcePrefix.Length;
+        }
+
+        #endregion
+
+        /// <summary>A tool with some properties removed and others added (for tools that share most of another's arguments)</summary>
+        private static McpTool WithExtra(McpTool tool, string[] remove, string extraProperties, string[] required = null)
+        {
+            JsonObject properties = (JsonObject)tool.InputSchema["properties"];
+            foreach (string name in remove)
+                properties.Remove(name);
+            foreach (var pair in ((JsonObject)JsonNode.Parse(extraProperties)).ToList())
+            {
+                JsonNode value = pair.Value;
+                ((JsonObject)value.Parent).Remove(pair.Key);
+                properties[pair.Key] = value;
+            }
+            if (required != null)
+                tool.InputSchema["required"] = new JsonArray(required.Select(x => (JsonNode)x).ToArray());
+            return tool;
         }
 
         #region Arguments
@@ -232,6 +359,26 @@ Renders go into BlendFarm's render queue, which the user sees in the app: they r
             }
             else
                 throw new ToolArgumentException($"{name} must be a whole number");
+            if (min.HasValue && result < min.Value)
+                throw new ToolArgumentException($"{name} must be at least {min.Value}");
+            if (max.HasValue && result > max.Value)
+                throw new ToolArgumentException($"{name} must be at most {max.Value}");
+            return result;
+        }
+
+        internal static double? GetDouble(JsonObject args, string name, double? min = null, double? max = null)
+        {
+            JsonNode node = args[name];
+            if (node == null)
+                return null;
+            double result;
+            if (node is JsonValue value && (value.TryGetValue(out double d) || (value.TryGetValue(out string s) &&
+                double.TryParse(s, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out d))))
+                result = d;
+            else
+                throw new ToolArgumentException($"{name} must be a number");
+            if (double.IsNaN(result) || double.IsInfinity(result))
+                throw new ToolArgumentException($"{name} must be a number");
             if (min.HasValue && result < min.Value)
                 throw new ToolArgumentException($"{name} must be at least {min.Value}");
             if (max.HasValue && result > max.Value)
@@ -328,9 +475,47 @@ Renders go into BlendFarm's render queue, which the user sees in the app: they r
         }
 
         /// <summary>Tool host that runs against the windows of this BlendFarm instance</summary>
-        public class LiveHost : IMcpToolHost
+        public class LiveHost : IMcpToolHost, IMcpResourceHost
         {
             public IReadOnlyList<McpTool> Tools => Definitions;
+            public IReadOnlyList<McpResource> Resources => ResourceList;
+            public IReadOnlyList<McpResourceTemplate> ResourceTemplates => ResourceTemplateList;
+
+            /// <summary>Resources are the read-only tools' answers, so both always agree</summary>
+            public async Task<(string Text, string MimeType)> ReadResourceAsync(string uri, CancellationToken token)
+            {
+                if (!IsKnownResource(uri))
+                    throw new McpResourceNotFoundException(uri);
+                string path = uri.Substring(ResourcePrefix.Length);
+                McpToolResult result;
+                string mime = "application/json";
+                if (uri.StartsWith(JobResourcePrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    string id = Uri.UnescapeDataString(uri.Substring(JobResourcePrefix.Length));
+                    if (AgentHost.Main?.AgentFindJob(id) == null)
+                        throw new McpResourceNotFoundException(uri);
+                    result = await CallAsync("get_job", new JsonObject { ["job_id"] = id }, token);
+                }
+                else
+                {
+                    switch (path.ToLowerInvariant())
+                    {
+                        case "status": result = await CallAsync("get_status", new JsonObject(), token); break;
+                        case "nodes": result = await CallAsync("list_nodes", new JsonObject(), token); break;
+                        case "queue": result = await CallAsync("list_jobs", new JsonObject(), token); break;
+                        case "presets": result = await CallAsync("list_presets", new JsonObject(), token); break;
+                        case "log":
+                            result = await CallAsync("get_activity_log", new JsonObject { ["limit"] = 100 }, token);
+                            mime = "text/plain";
+                            break;
+                        default: throw new McpResourceNotFoundException(uri);
+                    }
+                }
+                string text = string.Join("\n", result.Content.Where(x => (string)x["type"] == "text").Select(x => (string)x["text"]));
+                if (result.IsError)
+                    throw new ToolArgumentException(text);
+                return (text, mime);
+            }
 
             public Task<McpToolResult> CallAsync(string name, JsonObject args, CancellationToken token)
             {
@@ -354,6 +539,12 @@ Renders go into BlendFarm's render queue, which the user sees in the app: they r
                     case "resume_queue": return ResumeQueue();
                     case "get_activity_log": return ActivityLog(args);
                     case "view_image": return Task.FromResult(ViewImage(args));
+                    case "list_presets": return Task.FromResult(ListPresets());
+                    case "save_preset": return SavePreset(args);
+                    case "delete_preset": return DeletePreset(args);
+                    case "encode_video": return EncodeVideo(args, token);
+                    case "estimate_render": return EstimateRender(args);
+                    case "render_folder": return RenderFolder(args, token);
                     default: return Task.FromResult(McpToolResult.Error($"Unknown tool: {name}"));
                 }
             }
@@ -473,7 +664,16 @@ Renders go into BlendFarm's render queue, which the user sees in the app: they r
                 RenderWindow window = RequireMain();
                 List<string> names = GetStringList(args, "names");
                 int timeout = GetInt(args, "timeout_seconds", 5, 900) ?? 120;
-                bool finished = await window.AgentConnectNodes(names, TimeSpan.FromSeconds(timeout));
+                Task<bool> connecting = window.AgentConnectNodes(names, TimeSpan.FromSeconds(timeout));
+                while (!connecting.IsCompleted && McpProgress.Current != null)
+                {
+                    List<RenderNode> watched = window.AgentNodes().Where(x => names == null || names.Count == 0 ? x.IsEnabled : names.Any(n => string.Equals(n, x.Name, StringComparison.OrdinalIgnoreCase))).ToList();
+                    int ready = watched.Count(x => x.Connected && x.IsPrepared);
+                    string busy = string.Join("; ", watched.Where(x => !(x.Connected && x.IsPrepared) && !string.IsNullOrWhiteSpace(x.Activity)).Select(x => $"{x.Name}: {x.Activity}"));
+                    McpProgress.Report(ready, Math.Max(1, watched.Count), $"{ready}/{watched.Count} nodes ready" + (busy.Length > 0 ? " - " + busy : ""));
+                    await Task.WhenAny(connecting, Task.Delay(1000));
+                }
+                bool finished = await connecting;
                 List<RenderNode> nodes = window.AgentNodes();
                 JsonObject result = new JsonObject
                 {
@@ -587,11 +787,24 @@ Renders go into BlendFarm's render queue, which the user sees in the app: they r
 
             #region Rendering
 
-            private async Task<McpToolResult> Render(JsonObject args, bool animation, CancellationToken token)
+            private sealed class RenderRequest
             {
-                RenderWindow window = RequireMain();
-                string file = GetString(args, "blend_file", true);
-                List<string> warnings = new List<string>();
+                public OpenBlenderProject Project;
+                public RenderManagerSettings Settings;
+                public string Format;
+                public List<string> Warnings = new List<string>();
+            }
+
+            private static int? Positive(int? value) => value.HasValue && value.Value > 0 ? value : null;
+
+            /// <summary>
+            /// Opens the file and works out the render settings: the preset first, then the explicit arguments;
+            /// anything else comes from the .blend (read once per project) or BlendFarm's project settings.
+            /// </summary>
+            private static async Task<RenderRequest> PrepareRender(RenderWindow window, JsonObject args, string file)
+            {
+                RenderRequest request = new RenderRequest();
+                List<string> warnings = request.Warnings;
 
                 //Validate everything that doesn't need the project before opening anything
                 string engineArg = GetString(args, "engine");
@@ -603,9 +816,9 @@ Renders go into BlendFarm's render queue, which the user sees in the app: they r
                 int? percent = GetInt(args, "resolution_percent", 1, 1000);
                 int? samples = GetInt(args, "samples", 1, 1000000);
                 int? chunk = GetInt(args, "chunk_size", 16, 65536);
-                int wait = GetInt(args, "wait_seconds", 0, MaxWaitSeconds) ?? 0;
                 string scene = GetString(args, "scene");
                 string camera = GetString(args, "camera");
+                string presetName = GetString(args, "preset");
 
                 EngineType? engine = null;
                 if (engineArg != null)
@@ -623,7 +836,24 @@ Renders go into BlendFarm's render queue, which the user sees in the app: they r
                     strategy = Enum.TryParse(strategyArg, true, out RenderStrategy parsedStrategy) && Enum.IsDefined(typeof(RenderStrategy), parsedStrategy)
                         ? parsedStrategy : throw new ToolArgumentException($"Unknown strategy '{strategyArg}'. Use: {string.Join(", ", Enum.GetNames(typeof(RenderStrategy)))}");
 
+                if (presetName != null)
+                {
+                    RenderPreset preset = FindPreset(presetName);
+                    width ??= Positive(preset.Width);
+                    height ??= Positive(preset.Height);
+                    percent ??= Positive(preset.RenderScale);
+                    samples ??= Positive(preset.Samples);
+                    chunk ??= Positive(preset.ChunkSize);
+                    if (engine == null && !string.IsNullOrEmpty(preset.Engine) && Enum.TryParse(preset.Engine, true, out EngineType presetEngine))
+                        engine = presetEngine;
+                    denoiser ??= Denoisers.FirstOrDefault(x => string.Equals(x, preset.Denoiser, StringComparison.OrdinalIgnoreCase));
+                    format ??= NormalizeFormat(preset.OutputFormat);
+                    if (strategy == null && !string.IsNullOrEmpty(preset.Strategy) && Enum.TryParse(preset.Strategy, true, out RenderStrategy presetStrategy))
+                        strategy = presetStrategy;
+                }
+
                 (OpenBlenderProject project, _) = await window.AgentOpenProject(file);
+                request.Project = project;
 
                 //Settings that aren't given come from the .blend: read it once per project
                 if (project.ScenesAvailable.Count == 0)
@@ -665,17 +895,23 @@ Renders go into BlendFarm's render queue, which the user sees in the app: they r
                     settings.ChunkWidth = (decimal)chunkSize / settings.OutputWidth;
                     settings.ChunkHeight = (decimal)chunkSize / settings.OutputHeight;
                 }
+                request.Settings = settings;
+                request.Format = format;
+                return request;
+            }
 
+            private static async Task<QueueItem> Enqueue(RenderWindow window, RenderRequest request, JsonObject args, bool animation)
+            {
                 QueueItem item = animation
-                    ? await CreateAnimation(window, project, settings, args, format, warnings)
-                    : await CreateStill(window, project, settings, args, format, warnings);
-
+                    ? await CreateAnimation(window, request.Project, request.Settings, args, request.Format, request.Warnings)
+                    : await CreateStill(window, request.Project, request.Settings, args, request.Format, request.Warnings);
                 await window.AgentEnqueue(item);
+                return item;
+            }
 
-                if (wait > 0)
-                    await WaitForJob(item, TimeSpan.FromSeconds(wait), token);
-
-                JsonObject result = new JsonObject { ["job"] = JobJson(window, item, true) };
+            /// <summary>Warnings about why a queued job might not start</summary>
+            private static void AddQueueWarnings(RenderWindow window, List<string> warnings)
+            {
                 List<RenderNode> usable = window.AgentNodes().Where(x => x.Connected && x.IsEnabled).ToList();
                 if (usable.Count == 0)
                     warnings.Add("No render node is connected: the job waits (up to 2 minutes, then the queue pauses). Call connect_nodes.");
@@ -683,6 +919,23 @@ Renders go into BlendFarm's render queue, which the user sees in the app: they r
                     warnings.Add(NotReadyHint);
                 if (window.AgentQueueState().Paused)
                     warnings.Add("The queue is paused: the job runs after resume_queue.");
+            }
+
+            private async Task<McpToolResult> Render(JsonObject args, bool animation, CancellationToken token)
+            {
+                RenderWindow window = RequireMain();
+                string file = GetString(args, "blend_file", true);
+                int wait = GetInt(args, "wait_seconds", 0, MaxWaitSeconds) ?? 0;
+
+                RenderRequest request = await PrepareRender(window, args, file);
+                QueueItem item = await Enqueue(window, request, args, animation);
+
+                if (wait > 0)
+                    await WaitForJob(item, TimeSpan.FromSeconds(wait), token);
+
+                JsonObject result = new JsonObject { ["job"] = JobJson(window, item, true) };
+                List<string> warnings = request.Warnings;
+                AddQueueWarnings(window, warnings);
                 if (warnings.Count > 0)
                     result["warnings"] = new JsonArray(warnings.Select(x => (JsonNode)x).ToArray());
                 if (!IsDone(item))
@@ -804,13 +1057,7 @@ Renders go into BlendFarm's render queue, which the user sees in the app: they r
                 string state = JobState(item);
                 RenderManagerSettings settings = item.Settings;
                 int[] frames = item.IsAnimation ? item.GetFrameNumbers() : null;
-                double progress;
-                if (state == "completed")
-                    progress = 1;
-                else if (item.IsAnimation && item.RunFrames != null && item.RunFrames.Length > 0)
-                    progress = Math.Min(1, item.RunCompletedFrames / (double)item.RunFrames.Length);
-                else
-                    progress = item.Progress;
+                double progress = JobProgress(item);
                 TimeSpan elapsed = item.IsRendering ? item.RunElapsed : item.PriorRunTime;
 
                 JsonObject job = new JsonObject
@@ -907,11 +1154,40 @@ Renders go into BlendFarm's render queue, which the user sees in the app: they r
                 DateTime until = DateTime.UtcNow + timeout;
                 while (!IsDone(item))
                 {
+                    ReportJobProgress(item);
                     if (DateTime.UtcNow >= until)
                         return false;
                     await Task.Delay(500, token);
                 }
+                ReportJobProgress(item);
                 return true;
+            }
+
+            internal static double JobProgress(QueueItem item)
+            {
+                if (JobState(item) == "completed")
+                    return 1;
+                if (item.IsAnimation && item.RunFrames != null && item.RunFrames.Length > 0)
+                    return Math.Min(1, item.RunCompletedFrames / (double)item.RunFrames.Length);
+                return Math.Max(0, Math.Min(1, item.Progress));
+            }
+
+            /// <summary>Sends the job's progress (0-100) to an agent that asked for progress notifications</summary>
+            private static void ReportJobProgress(QueueItem item)
+            {
+                if (McpProgress.Current == null)
+                    return;
+                string state = JobState(item);
+                string message;
+                if (state == "rendering" && item.IsAnimation && item.RunFrames != null && item.RunFrames.Length > 0)
+                    message = $"{item.Name}: frame {item.RunCurrentFrame} ({item.RunCompletedFrames}/{item.RunFrames.Length} done)";
+                else if (state == "rendering")
+                    message = $"{item.Name}: rendering {JobProgress(item):P0}";
+                else if (state == "queued")
+                    message = $"{item.Name}: queued (position {AgentHost.Main?.AgentQueuePosition(item) ?? 0})";
+                else
+                    message = $"{item.Name}: {state}";
+                McpProgress.Report(Math.Round(JobProgress(item) * 100, 1), 100, message);
             }
 
             private async Task<McpToolResult> GetJob(JsonObject args, bool wait, CancellationToken token)
@@ -1069,6 +1345,460 @@ Renders go into BlendFarm's render queue, which the user sees in the app: they r
             }
 
             #endregion
+
+            #region Presets
+
+            private static JsonObject PresetJson(RenderPreset preset)
+            {
+                JsonObject json = new JsonObject
+                {
+                    ["name"] = preset.Name,
+                    ["built_in"] = preset.BuiltIn,
+                    ["width"] = Positive(preset.Width),
+                    ["height"] = Positive(preset.Height),
+                    ["resolution_percent"] = Positive(preset.RenderScale),
+                    ["samples"] = Positive(preset.Samples),
+                    ["engine"] = string.IsNullOrEmpty(preset.Engine) ? null : preset.Engine,
+                    ["denoiser"] = string.IsNullOrEmpty(preset.Denoiser) ? null : preset.Denoiser,
+                    ["format"] = string.IsNullOrEmpty(preset.OutputFormat) ? null : preset.OutputFormat,
+                    ["strategy"] = string.IsNullOrEmpty(preset.Strategy) ? null : preset.Strategy,
+                    ["chunk_size"] = Positive(preset.ChunkSize)
+                };
+                if (preset.RestoreProjectSamples)
+                    json["note"] = "Samples come from the .blend file.";
+                //Leave out what the preset doesn't set: that comes from the .blend
+                foreach (string key in json.Where(x => x.Value == null).Select(x => x.Key).ToList())
+                    json.Remove(key);
+                return json;
+            }
+
+            private McpToolResult ListPresets()
+            {
+                List<RenderPreset> all = RenderPreset.Combine(BlendFarmSettings.Instance.UserPresets);
+                return McpToolResult.Json(new JsonObject
+                {
+                    ["presets"] = new JsonArray(all.Select(x => (JsonNode)PresetJson(x)).ToArray()),
+                    ["note"] = "Values a preset leaves out come from the .blend file. Pass the name as preset to a render tool."
+                });
+            }
+
+            private async Task<McpToolResult> SavePreset(JsonObject args)
+            {
+                string name = GetString(args, "name", true);
+                if (RenderPreset.IsReservedName(name))
+                    throw new ToolArgumentException("That name belongs to a built-in preset. Pick another name.");
+                if (name.Length > 80)
+                    throw new ToolArgumentException("name is too long (80 characters at most)");
+
+                RenderPreset preset = new RenderPreset
+                {
+                    Name = name,
+                    Width = GetInt(args, "width", 1, 65536),
+                    Height = GetInt(args, "height", 1, 65536),
+                    RenderScale = GetInt(args, "resolution_percent", 1, 1000),
+                    Samples = GetInt(args, "samples", 1, 1000000),
+                    ChunkSize = GetInt(args, "chunk_size", 16, 65536)
+                };
+                string engine = GetString(args, "engine");
+                if (engine != null)
+                    preset.Engine = Enum.TryParse(engine, true, out EngineType parsed) && Enum.IsDefined(typeof(EngineType), parsed)
+                        ? parsed.ToString() : throw new ToolArgumentException($"Unknown engine '{engine}'. Use: {string.Join(", ", Enum.GetNames(typeof(EngineType)))}");
+                string denoiser = GetString(args, "denoiser");
+                if (denoiser != null)
+                    preset.Denoiser = Denoisers.FirstOrDefault(x => string.Equals(x, denoiser, StringComparison.OrdinalIgnoreCase))
+                        ?? throw new ToolArgumentException($"Unknown denoiser '{denoiser}'. Use: {string.Join(", ", Denoisers)}");
+                string format = GetString(args, "format");
+                if (format != null)
+                    preset.OutputFormat = NormalizeFormat(format) ?? throw new ToolArgumentException($"Unknown format '{format}'. Use: {string.Join(", ", ImageFormats.Formats)}");
+                string strategy = GetString(args, "strategy");
+                if (strategy != null)
+                    preset.Strategy = Enum.TryParse(strategy, true, out RenderStrategy parsed) && Enum.IsDefined(typeof(RenderStrategy), parsed)
+                        ? parsed.ToString() : throw new ToolArgumentException($"Unknown strategy '{strategy}'. Use: {string.Join(", ", Enum.GetNames(typeof(RenderStrategy)))}");
+
+                if (PresetJson(preset).Count <= 2)
+                    throw new ToolArgumentException("Give at least one setting to store (width, height, resolution_percent, samples, engine, denoiser, format, strategy or chunk_size).");
+
+                bool replaced = RenderPreset.Combine(BlendFarmSettings.Instance.UserPresets).Any(x => string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase));
+                RenderWindow window = AgentHost.Main;
+                if (window != null)
+                    await window.AgentSavePreset(preset);
+                else
+                {
+                    BlendFarmSettings settings = BlendFarmSettings.Instance;
+                    settings.UserPresets ??= new List<RenderPreset>();
+                    RenderPreset.Upsert(settings.UserPresets, preset);
+                    settings.TrySave();
+                }
+                return McpToolResult.Json(new JsonObject { ["saved"] = true, ["replaced"] = replaced, ["preset"] = PresetJson(preset) });
+            }
+
+            private async Task<McpToolResult> DeletePreset(JsonObject args)
+            {
+                string name = GetString(args, "name", true);
+                if (RenderPreset.IsReservedName(name))
+                    throw new ToolArgumentException("Built-in presets can't be deleted.");
+                BlendFarmSettings settings = BlendFarmSettings.Instance;
+                RenderPreset existing = settings.UserPresets?.FirstOrDefault(x => string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase))
+                    ?? throw new ToolArgumentException($"No preset named '{name}'. Presets: {string.Join(", ", RenderPreset.Combine(settings.UserPresets).Select(x => x.Name))}");
+                RenderWindow window = AgentHost.Main;
+                if (window != null)
+                    await window.AgentDeletePreset(existing.Name);
+                else if (RenderPreset.Remove(settings.UserPresets, existing.Name))
+                    settings.TrySave();
+                return McpToolResult.Json(new JsonObject { ["deleted"] = existing.Name });
+            }
+
+            #endregion
+
+            #region Video
+
+            private async Task<McpToolResult> EncodeVideo(JsonObject args, CancellationToken token)
+            {
+                string jobId = GetString(args, "job_id");
+                string folder = GetString(args, "folder");
+                if ((jobId == null) == (folder == null))
+                    throw new ToolArgumentException("Give either job_id (an animation job) or folder (a folder of numbered frames).");
+                int? fps = GetInt(args, "fps", 1, 240);
+                string output = GetString(args, "output_path");
+                int timeout = GetInt(args, "timeout_seconds", 5, MaxWaitSeconds) ?? 600;
+
+                List<string> warnings = new List<string>();
+                List<string> frames;
+                string outputDir;
+                string stem;
+                if (jobId != null)
+                {
+                    RenderWindow window = RequireMain();
+                    QueueItem item = RequireJob(window, args);
+                    if (!item.IsAnimation)
+                        throw new ToolArgumentException("That job is a still image, not an animation.");
+                    if (item.IsRendering)
+                        throw new ToolArgumentException("The job is still rendering. Wait for it (wait_for_job) and encode afterwards.");
+                    int[] numbers = item.GetFrameNumbers();
+                    frames = numbers.Select(item.GetFramePath).Where(File.Exists).ToList();
+                    if (frames.Count > 0 && frames.Count < numbers.Length)
+                        warnings.Add($"{numbers.Length - frames.Count} of the job's {numbers.Length} frames aren't on disk; the video has the {frames.Count} that are.");
+                    if (!fps.HasValue && item.EncodingFPS > 0)
+                        fps = item.EncodingFPS;
+                    outputDir = item.SaveTo;
+                    stem = AgentVideo.StemFromPattern(item.FrameFormat) ?? SafeFileName(item.Name);
+                }
+                else
+                {
+                    string path = Path.GetFullPath(folder);
+                    if (!Directory.Exists(path))
+                        throw new ToolArgumentException($"Folder not found: {path}");
+                    (frames, stem) = AgentVideo.FindFrames(path);
+                    outputDir = path;
+                    stem ??= SafeFileName(new DirectoryInfo(path).Name);
+                }
+                if (frames.Count == 0)
+                    throw new ToolArgumentException("No rendered frames found to encode.");
+                if (frames.Count == 1)
+                    warnings.Add("Only one frame: the video is a single still frame.");
+
+                string target;
+                if (output == null)
+                    target = Path.Combine(outputDir, stem + ".mp4");
+                else
+                {
+                    target = Path.GetFullPath(output);
+                    if (LooksLikeFolder(output) && !output.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase))
+                        target = Path.Combine(target, stem + ".mp4");
+                    else if (!target.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase))
+                        target += ".mp4";
+                }
+
+                string ffmpeg = RenderWindow.FindFfmpeg(BlendFarmSettings.Instance.FfmpegPath);
+                if (ffmpeg == null)
+                    return McpToolResult.Error("ffmpeg wasn't found. Install FFmpeg (ffmpeg.org), add it to PATH, or set its path in BlendFarm (Frames > ffmpeg path), then try again.");
+
+                int rate = fps ?? 24;
+                RenderWindow main = AgentHost.Main;
+                if (main != null)
+                    await main.AgentLog($"Agent: encoding {frames.Count} frames to {target} at {rate} fps");
+                Task<string> encoding = AgentVideo.Encode(ffmpeg, frames, target, rate);
+                Task finished = await Task.WhenAny(encoding, Task.Delay(TimeSpan.FromSeconds(timeout), token));
+
+                JsonObject result = new JsonObject
+                {
+                    ["frames"] = frames.Count,
+                    ["fps"] = rate,
+                    ["duration_seconds"] = Math.Round(frames.Count / (double)rate, 2),
+                    ["output_file"] = target
+                };
+                if (finished != encoding)
+                {
+                    result["finished"] = false;
+                    result["note"] = "ffmpeg is still encoding in the background; the file is complete when it stops growing (check get_activity_log).";
+                    _ = encoding.ContinueWith(t => main?.AgentLog(t.Status == TaskStatus.RanToCompletion && t.Result == null ? "MP4 encoded: " + target : "MP4 encoding failed: " + (t.Exception?.InnerException?.Message ?? t.Result),
+                        t.Status == TaskStatus.RanToCompletion && t.Result == null ? ActivityLogType.Success : ActivityLogType.Error));
+                }
+                else
+                {
+                    string error = await encoding;
+                    if (error != null)
+                    {
+                        if (main != null)
+                            await main.AgentLog("MP4 encoding failed: " + error, ActivityLogType.Error);
+                        return McpToolResult.Error("Encoding failed: " + error);
+                    }
+                    result["finished"] = true;
+                    result["size_mb"] = Math.Round(new FileInfo(target).Length / 1048576.0, 2);
+                    if (main != null)
+                        await main.AgentLog("MP4 encoded: " + target, ActivityLogType.Success);
+                }
+                if (warnings.Count > 0)
+                    result["warnings"] = new JsonArray(warnings.Select(x => (JsonNode)x).ToArray());
+                return McpToolResult.Json(result);
+            }
+
+            #endregion
+
+            #region Estimate
+
+            private async Task<McpToolResult> EstimateRender(JsonObject args)
+            {
+                RenderWindow window = RequireMain();
+                string file = GetString(args, "blend_file", true);
+                string kind = (GetString(args, "kind") ?? "image").ToLowerInvariant();
+                if (kind != "image" && kind != "animation")
+                    throw new ToolArgumentException("kind must be image or animation");
+                bool animation = kind == "animation";
+                double? watts = GetDouble(args, "watts_per_node", 1, 100000);
+                double? price = GetDouble(args, "price_per_kwh", 0, 1000000);
+                string currency = GetString(args, "currency");
+                if (!animation && (args["frame_start"] != null || args["frame_end"] != null || args["frames"] != null || args["frame_step"] != null))
+                    throw new ToolArgumentException("frame_start/frame_end/frame_step/frames are for kind \"animation\".");
+
+                RenderRequest request = await PrepareRender(window, args, file);
+                RenderManagerSettings settings = request.Settings;
+                OpenBlenderProject project = request.Project;
+
+                int frameCount = 1;
+                if (animation)
+                {
+                    try
+                    {
+                        frameCount = AnimationFrameSelection.Parse(GetInt(args, "frame_start") ?? project.FrameStart, GetInt(args, "frame_end") ?? project.FrameEnd,
+                            GetInt(args, "frame_step", 1, 100000) ?? 1, GetString(args, "frames")).Count;
+                    }
+                    catch (FormatException ex)
+                    {
+                        throw new ToolArgumentException(ex.Message);
+                    }
+                    if (frameCount == 0)
+                        throw new ToolArgumentException("No frames selected.");
+                }
+
+                long pixels = (long)Math.Max(1, settings.OutputWidth) * Math.Max(1, settings.OutputHeight);
+                int samples = settings.Samples > 0 ? settings.Samples : Math.Max(1, project.Samples);
+                List<RenderNode> usable = window.AgentNodes().Where(x => x.Connected && x.IsEnabled).ToList();
+
+                RenderEstimate estimate = RenderEstimator.Estimate(
+                    window.AgentJobs().Where(x => x.Completed && !x.IsFailed && x.Settings != null && x.PriorRunTime.TotalSeconds >= 1)
+                        .Select(x => new RenderEstimator.PastJob
+                        {
+                            SameFile = RenderWindow.SamePath(x.Project?.BlendFile, project.BlendFile),
+                            Pixels = (long)Math.Max(1, x.Settings.OutputWidth) * Math.Max(1, x.Settings.OutputHeight),
+                            Samples = Math.Max(1, x.Settings.Samples),
+                            Frames = x.IsAnimation ? Math.Max(1, x.GetFrameNumbers().Length) : 1,
+                            Seconds = x.PriorRunTime.TotalSeconds
+                        }).ToList(),
+                    usable.Select(x => new RenderEstimator.NodeSpeed { PixelsPerMs = (double)x.PerformanceScorePP, StartupMs = x.StartupCostMs }).ToList(),
+                    pixels, samples, frameCount);
+
+                JsonObject result = new JsonObject
+                {
+                    ["blend_file"] = project.BlendFile,
+                    ["kind"] = kind,
+                    ["frames"] = frameCount,
+                    ["width"] = settings.OutputWidth,
+                    ["height"] = settings.OutputHeight,
+                    ["samples"] = samples,
+                    ["nodes"] = usable.Count
+                };
+                List<string> notes = new List<string>(request.Warnings);
+                if (estimate == null)
+                {
+                    result["estimate"] = null;
+                    notes.Add(usable.Count == 0
+                        ? "No render node is connected, so there is nothing to time. Call connect_nodes first."
+                        : "BlendFarm has no speed data yet for these nodes. Render a quick draft first (e.g. preset \"Preview\" or resolution_percent 25 with few samples), then estimate again: it scales from that render.");
+                }
+                else
+                {
+                    result["estimate"] = new JsonObject
+                    {
+                        ["seconds"] = Math.Round(estimate.Seconds),
+                        ["readable"] = RenderEstimator.Readable(estimate.Seconds),
+                        ["range"] = $"{RenderEstimator.Readable(estimate.Seconds * estimate.LowFactor)} to {RenderEstimator.Readable(estimate.Seconds * estimate.HighFactor)}",
+                        ["per_frame_seconds"] = animation ? Math.Round(estimate.Seconds / frameCount, 1) : (double?)null,
+                        ["confidence"] = estimate.Confidence,
+                        ["basis"] = estimate.Basis
+                    };
+                    if (watts.HasValue)
+                    {
+                        int nodeCount = Math.Max(1, usable.Count);
+                        double kwh = estimate.Seconds / 3600.0 * nodeCount * watts.Value / 1000.0;
+                        JsonObject energy = new JsonObject
+                        {
+                            ["nodes"] = nodeCount,
+                            ["watts_per_node"] = watts.Value,
+                            ["kwh"] = Math.Round(kwh, 3)
+                        };
+                        if (price.HasValue)
+                        {
+                            energy["cost"] = Math.Round(kwh * price.Value, 2);
+                            energy["price_per_kwh"] = price.Value;
+                            if (currency != null)
+                                energy["currency"] = currency;
+                        }
+                        result["energy"] = energy;
+                    }
+                    else if (price.HasValue)
+                        notes.Add("Give watts_per_node too to estimate the electricity cost.");
+                }
+
+                var queue = window.AgentQueueState();
+                int ahead = window.AgentJobs().Count(x => x.Active || x.IsRendering);
+                if (ahead > 0)
+                    result["queue"] = new JsonObject { ["jobs_ahead"] = ahead, ["queue_eta"] = queue.Eta, ["paused"] = queue.Paused };
+                if (notes.Count > 0)
+                    result["notes"] = new JsonArray(notes.Select(x => (JsonNode)x).ToArray());
+                return McpToolResult.Json(result);
+            }
+
+            #endregion
+
+            #region Folder
+
+            private async Task<McpToolResult> RenderFolder(JsonObject args, CancellationToken token)
+            {
+                RenderWindow window = RequireMain();
+                string folder = Path.GetFullPath(GetString(args, "folder", true));
+                if (!Directory.Exists(folder))
+                    throw new ToolArgumentException($"Folder not found: {folder}");
+                bool recursive = GetBool(args, "recursive") ?? false;
+                string kind = (GetString(args, "kind") ?? "image").ToLowerInvariant();
+                if (kind != "image" && kind != "animation")
+                    throw new ToolArgumentException("kind must be image or animation");
+                bool animation = kind == "animation";
+                int maxFiles = GetInt(args, "max_files", 1, MaxFolderFiles) ?? 50;
+                string root = GetString(args, "output_dir");
+                if (root != null)
+                    root = Path.GetFullPath(root);
+                if (!animation && (args["frame_start"] != null || args["frame_end"] != null || args["frames"] != null || args["frame_step"] != null || args["encode_mp4"] != null))
+                    throw new ToolArgumentException("frame_start/frame_end/frame_step/frames/encode_mp4 are for kind \"animation\".");
+                if (animation && args["frame"] != null)
+                    throw new ToolArgumentException("For kind \"animation\" use frame_start/frame_end or frames, not frame.");
+
+                List<string> files = FindBlendFiles(folder, recursive);
+                if (files.Count == 0)
+                    throw new ToolArgumentException($"No .blend files in {folder}" + (recursive ? " or its subfolders." : " (set recursive to include subfolders)."));
+                if (files.Count > maxFiles)
+                    throw new ToolArgumentException($"{files.Count} .blend files found, more than max_files ({maxFiles}). Raise max_files (up to {MaxFolderFiles}) if that's intended.");
+
+                JsonArray jobs = new JsonArray();
+                JsonArray failed = new JsonArray();
+                List<string> outputNames = new List<string>();
+                for (int i = 0; i < files.Count; i++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    string file = files[i];
+                    McpProgress.Report(i, files.Count, $"Queuing {Path.GetFileName(file)} ({i + 1}/{files.Count})");
+
+                    JsonObject fileArgs = (JsonObject)args.DeepClone();
+                    foreach (string key in new[] { "folder", "recursive", "kind", "max_files", "output_dir" })
+                        fileArgs.Remove(key);
+                    fileArgs["blend_file"] = file;
+                    if (root != null)
+                    {
+                        //Same file names in different subfolders get their own output folder
+                        string name = SafeFileName(Path.GetFileNameWithoutExtension(file));
+                        string unique = name;
+                        for (int n = 2; outputNames.Contains(unique, StringComparer.OrdinalIgnoreCase); n++)
+                            unique = $"{name}_{n}";
+                        outputNames.Add(unique);
+                        string target = Path.Combine(root, unique);
+                        if (animation)
+                            fileArgs["output_dir"] = target;
+                        else
+                            fileArgs["output_path"] = target + Path.DirectorySeparatorChar;
+                    }
+
+                    try
+                    {
+                        RenderRequest request = await PrepareRender(window, fileArgs, file);
+                        QueueItem item = await Enqueue(window, request, fileArgs, animation);
+                        JsonObject job = new JsonObject
+                        {
+                            ["blend_file"] = file,
+                            ["job_id"] = item.ID,
+                            ["state"] = JobState(item),
+                            ["output"] = animation ? item.SaveTo : (item.OutputPath ?? item.SaveTo)
+                        };
+                        //The node-related warnings are the same for every file: reported once below
+                        List<string> own = request.Warnings.Where(x => !x.Contains("No render node is connected")).ToList();
+                        if (own.Count > 0)
+                            job["warnings"] = new JsonArray(own.Select(x => (JsonNode)x).ToArray());
+                        jobs.Add(job);
+                    }
+                    catch (Exception ex) when (!(ex is OperationCanceledException))
+                    {
+                        failed.Add(new JsonObject { ["blend_file"] = file, ["error"] = ex.Message });
+                    }
+                }
+                McpProgress.Report(files.Count, files.Count, $"Queued {jobs.Count} of {files.Count} files");
+                await window.AgentLog($"Agent queued {jobs.Count} render(s) from {folder}");
+
+                List<string> warnings = new List<string>();
+                AddQueueWarnings(window, warnings);
+                JsonObject result = new JsonObject
+                {
+                    ["folder"] = folder,
+                    ["files"] = files.Count,
+                    ["queued"] = jobs.Count,
+                    ["jobs"] = jobs
+                };
+                if (failed.Count > 0)
+                    result["failed"] = failed;
+                if (warnings.Count > 0)
+                    result["warnings"] = new JsonArray(warnings.Select(x => (JsonNode)x).ToArray());
+                if (jobs.Count > 0)
+                    result["next_step"] = "The jobs render one after another. Follow them with list_jobs, or wait_for_job on a job_id.";
+                return McpToolResult.Json(result);
+            }
+
+            #endregion
+        }
+
+        /// <summary>The .blend files in a folder (not Blender's .blend1 backups), sorted by path</summary>
+        public static List<string> FindBlendFiles(string folder, bool recursive)
+        {
+            EnumerationOptions options = new EnumerationOptions
+            {
+                RecurseSubdirectories = recursive,
+                IgnoreInaccessible = true,
+                MatchCasing = MatchCasing.CaseInsensitive
+            };
+            return Directory.EnumerateFiles(folder, "*.blend", options)
+                .Where(x => x.EndsWith(".blend", StringComparison.OrdinalIgnoreCase))
+                .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        /// <summary>Finds a preset by name, or by the start of its name when that is unambiguous ("Preview", "Final")</summary>
+        public static RenderPreset FindPreset(string name)
+        {
+            List<RenderPreset> all = RenderPreset.Combine(BlendFarmSettings.Instance?.UserPresets);
+            RenderPreset exact = all.FirstOrDefault(x => string.Equals(x.Name, name.Trim(), StringComparison.OrdinalIgnoreCase));
+            if (exact != null)
+                return exact;
+            List<RenderPreset> partial = all.Where(x => x.Name.StartsWith(name.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
+            if (partial.Count == 1)
+                return partial[0];
+            throw new ToolArgumentException($"No preset named '{name}'. Presets: {string.Join(", ", all.Select(x => x.Name))}");
         }
     }
 }

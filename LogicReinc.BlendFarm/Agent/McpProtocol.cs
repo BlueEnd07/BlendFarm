@@ -112,9 +112,138 @@ namespace LogicReinc.BlendFarm.Agent
         public ToolArgumentException(string message) : base(message) { }
     }
 
+    /// <summary>A resource (readable data) offered to AI agents over MCP.</summary>
+    public class McpResource
+    {
+        public string Uri { get; set; }
+        public string Name { get; set; }
+        public string Title { get; set; }
+        public string Description { get; set; }
+        public string MimeType { get; set; } = "application/json";
+
+        public JsonObject ToJson() => new JsonObject
+        {
+            ["uri"] = Uri,
+            ["name"] = Name,
+            ["title"] = Title ?? Name,
+            ["description"] = Description,
+            ["mimeType"] = MimeType
+        };
+    }
+
+    /// <summary>A family of resources addressed by an RFC 6570 URI template, e.g. blendfarm://jobs/{job_id}</summary>
+    public class McpResourceTemplate
+    {
+        public string UriTemplate { get; set; }
+        public string Name { get; set; }
+        public string Title { get; set; }
+        public string Description { get; set; }
+        public string MimeType { get; set; } = "application/json";
+
+        public JsonObject ToJson() => new JsonObject
+        {
+            ["uriTemplate"] = UriTemplate,
+            ["name"] = Name,
+            ["title"] = Title ?? Name,
+            ["description"] = Description,
+            ["mimeType"] = MimeType
+        };
+    }
+
+    /// <summary>A tool host that also offers resources (resources/list, resources/read).</summary>
+    public interface IMcpResourceHost
+    {
+        IReadOnlyList<McpResource> Resources { get; }
+        IReadOnlyList<McpResourceTemplate> ResourceTemplates { get; }
+        /// <summary>The resource's text and MIME type; throws <see cref="McpResourceNotFoundException"/> for an unknown URI</summary>
+        Task<(string Text, string MimeType)> ReadResourceAsync(string uri, CancellationToken token);
+    }
+
+    public class McpResourceNotFoundException : Exception
+    {
+        public McpResourceNotFoundException(string uri) : base($"Resource not found: {uri}") { }
+    }
+
+    /// <summary>
+    /// Progress of the tool call that is running on this async flow, sent to the agent as notifications/progress
+    /// when it asked for progress (a progressToken in the request's _meta) and the transport can stream.
+    /// Tools call <see cref="Report"/>; it does nothing when nobody listens.
+    /// </summary>
+    public sealed class McpProgress
+    {
+        private static readonly AsyncLocal<McpProgress> _current = new AsyncLocal<McpProgress>();
+        public static McpProgress Current
+        {
+            get => _current.Value;
+            internal set => _current.Value = value;
+        }
+
+        /// <summary>Least time between two notifications, unless the message changes</summary>
+        public static TimeSpan MinInterval { get; set; } = TimeSpan.FromSeconds(1);
+
+        private readonly JsonNode _token;
+        private readonly Func<string, Task> _send;
+        private readonly object _lock = new object();
+        private double _last = double.NegativeInfinity;
+        private string _lastMessage;
+        private DateTime _lastSent = DateTime.MinValue;
+
+        internal McpProgress(JsonNode token, Func<string, Task> send)
+        {
+            _token = token;
+            _send = send;
+        }
+
+        /// <summary>Reports progress (must grow; equal or smaller values are dropped) out of total, with an optional message</summary>
+        public static void Report(double progress, double? total = null, string message = null) => Current?.Send(progress, total, message);
+
+        private void Send(double progress, double? total, string message)
+        {
+            JsonObject parameters;
+            lock (_lock)
+            {
+                if (progress <= _last && message == _lastMessage)
+                    return;
+                if (progress <= _last)
+                {
+                    //The spec wants progress to grow with every notification: a new message at the same point
+                    //nudges it up a hair, unless that would pass the total (then the message is dropped)
+                    progress = _last + 1e-6;
+                    if (total.HasValue && progress > total.Value)
+                        return;
+                }
+                bool final = total.HasValue && progress >= total.Value;
+                if (!final && message == _lastMessage && DateTime.UtcNow - _lastSent < MinInterval)
+                    return;
+                _last = progress;
+                _lastMessage = message;
+                _lastSent = DateTime.UtcNow;
+                parameters = new JsonObject { ["progressToken"] = _token.DeepClone(), ["progress"] = Math.Round(progress, 6) };
+                if (total.HasValue)
+                    parameters["total"] = total.Value;
+                if (!string.IsNullOrEmpty(message))
+                    parameters["message"] = message;
+            }
+            string notification = new JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["method"] = "notifications/progress",
+                ["params"] = parameters
+            }.ToJsonString(McpProtocol.WireOptions);
+            try
+            {
+                _send(notification).GetAwaiter().GetResult();
+            }
+            catch
+            {
+                //The agent hung up; the tool keeps running
+            }
+        }
+    }
+
     /// <summary>
     /// Model Context Protocol (JSON-RPC 2.0) message handling, independent of the transport.
-    /// Supports the tools capability: initialize, ping, tools/list and tools/call.
+    /// Supports tools (with progress notifications) and, when the host offers them, resources.
     /// </summary>
     public class McpProtocol
     {
@@ -129,6 +258,7 @@ namespace LogicReinc.BlendFarm.Agent
         public const int MethodNotFound = -32601;
         public const int InvalidParams = -32602;
         public const int InternalError = -32603;
+        public const int ResourceNotFound = -32002;
 
         //Messages are JSON-RPC over loopback/stdio, never embedded in HTML: no need to escape <, >, & or non-ASCII
         internal static readonly JsonSerializerOptions WireOptions = new JsonSerializerOptions
@@ -150,8 +280,10 @@ namespace LogicReinc.BlendFarm.Agent
         /// <summary>
         /// Handles one JSON-RPC message (or batch) and returns the response text,
         /// or null when nothing is to be sent back (notifications and responses).
+        /// With <paramref name="notify"/>, a tool call that carries a progressToken sends notifications/progress
+        /// through it while it runs (the transport streams them before the response).
         /// </summary>
-        public async Task<string> HandleAsync(string message, CancellationToken token = default)
+        public async Task<string> HandleAsync(string message, CancellationToken token = default, Func<string, Task> notify = null)
         {
             JsonNode parsed;
             try
@@ -170,17 +302,17 @@ namespace LogicReinc.BlendFarm.Agent
                 JsonArray responses = new JsonArray();
                 foreach (JsonNode entry in batch.ToList())
                 {
-                    JsonObject response = await HandleSingleAsync(entry, token);
+                    JsonObject response = await HandleSingleAsync(entry, token, notify);
                     if (response != null)
                         responses.Add(response);
                 }
                 return responses.Count == 0 ? null : responses.ToJsonString(WireOptions);
             }
 
-            return (await HandleSingleAsync(parsed, token))?.ToJsonString(WireOptions);
+            return (await HandleSingleAsync(parsed, token, notify))?.ToJsonString(WireOptions);
         }
 
-        private async Task<JsonObject> HandleSingleAsync(JsonNode node, CancellationToken token)
+        private async Task<JsonObject> HandleSingleAsync(JsonNode node, CancellationToken token, Func<string, Task> notify)
         {
             if (!(node is JsonObject request))
                 return ErrorResponse(null, InvalidRequest, "Request must be a JSON object");
@@ -211,11 +343,21 @@ namespace LogicReinc.BlendFarm.Agent
                             tools.Add(tool.ToJson());
                         return Response(id, new JsonObject { ["tools"] = tools });
                     case "tools/call":
-                        return await CallTool(id, parameters, token);
+                        return await CallTool(id, parameters, token, notify);
                     case "resources/list":
-                        return Response(id, new JsonObject { ["resources"] = new JsonArray() });
+                        JsonArray resources = new JsonArray();
+                        if (_host is IMcpResourceHost listHost)
+                            foreach (McpResource resource in listHost.Resources)
+                                resources.Add(resource.ToJson());
+                        return Response(id, new JsonObject { ["resources"] = resources });
                     case "resources/templates/list":
-                        return Response(id, new JsonObject { ["resourceTemplates"] = new JsonArray() });
+                        JsonArray templates = new JsonArray();
+                        if (_host is IMcpResourceHost templateHost)
+                            foreach (McpResourceTemplate template in templateHost.ResourceTemplates)
+                                templates.Add(template.ToJson());
+                        return Response(id, new JsonObject { ["resourceTemplates"] = templates });
+                    case "resources/read":
+                        return await ReadResource(id, parameters, token);
                     case "prompts/list":
                         return Response(id, new JsonObject { ["prompts"] = new JsonArray() });
                     case "logging/setLevel":
@@ -248,12 +390,41 @@ namespace LogicReinc.BlendFarm.Agent
                     ["version"] = Version
                 }
             };
+            if (_host is IMcpResourceHost)
+                result["capabilities"]["resources"] = new JsonObject { ["subscribe"] = false, ["listChanged"] = false };
             if (!string.IsNullOrEmpty(Instructions))
                 result["instructions"] = Instructions;
             return result;
         }
 
-        private async Task<JsonObject> CallTool(JsonNode id, JsonObject parameters, CancellationToken token)
+        private async Task<JsonObject> ReadResource(JsonNode id, JsonObject parameters, CancellationToken token)
+        {
+            string uri = (parameters["uri"] as JsonValue)?.TryGetValue(out string u) == true ? u : null;
+            if (string.IsNullOrEmpty(uri))
+                return ErrorResponse(id, InvalidParams, "Missing uri");
+            if (!(_host is IMcpResourceHost host))
+                return ErrorResponse(id, ResourceNotFound, $"Resource not found: {uri}");
+            try
+            {
+                (string text, string mimeType) = await host.ReadResourceAsync(uri, token);
+                return Response(id, new JsonObject
+                {
+                    ["contents"] = new JsonArray(new JsonObject { ["uri"] = uri, ["mimeType"] = mimeType, ["text"] = text ?? "" })
+                });
+            }
+            catch (McpResourceNotFoundException ex)
+            {
+                JsonObject error = ErrorResponse(id, ResourceNotFound, ex.Message);
+                error["error"]["data"] = new JsonObject { ["uri"] = uri };
+                return error;
+            }
+            catch (ToolArgumentException ex)
+            {
+                return ErrorResponse(id, InternalError, ex.Message);
+            }
+        }
+
+        private async Task<JsonObject> CallTool(JsonNode id, JsonObject parameters, CancellationToken token, Func<string, Task> notify)
         {
             string name = (parameters["name"] as JsonValue)?.TryGetValue(out string n) == true ? n : null;
             if (string.IsNullOrEmpty(name))
@@ -265,6 +436,13 @@ namespace LogicReinc.BlendFarm.Agent
             if (argumentsNode != null && !(argumentsNode is JsonObject))
                 return ErrorResponse(id, InvalidParams, "Tool arguments must be an object");
             JsonObject arguments = (JsonObject)argumentsNode?.DeepClone() ?? new JsonObject();
+
+            JsonNode progressToken = (parameters["_meta"] as JsonObject)?["progressToken"];
+            McpProgress previous = McpProgress.Current;
+            if (notify != null && progressToken is JsonValue)
+                McpProgress.Current = new McpProgress(progressToken.DeepClone(), notify);
+            else
+                McpProgress.Current = null;
 
             McpToolResult result;
             try
@@ -283,6 +461,10 @@ namespace LogicReinc.BlendFarm.Agent
             {
                 result = McpToolResult.Error($"{name} failed: {ex.Message}");
             }
+            finally
+            {
+                McpProgress.Current = previous;
+            }
             return Response(id, result.ToJson());
         }
 
@@ -298,6 +480,22 @@ namespace LogicReinc.BlendFarm.Agent
                 ["id"] = id,
                 ["error"] = new JsonObject { ["code"] = code, ["message"] = message }
             };
+        }
+
+        /// <summary>Whether the message is a single tools/call that asks for progress (a progressToken in params._meta)</summary>
+        public static bool WantsProgress(string message)
+        {
+            try
+            {
+                return JsonNode.Parse(message) is JsonObject obj &&
+                    (obj["method"] as JsonValue)?.TryGetValue(out string method) == true && method == "tools/call" &&
+                    obj.ContainsKey("id") &&
+                    ((obj["params"] as JsonObject)?["_meta"] as JsonObject)?["progressToken"] is JsonValue;
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         /// <summary>The JSON-RPC method of a message, or null (batches, responses, invalid JSON)</summary>

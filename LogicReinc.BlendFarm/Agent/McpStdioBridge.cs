@@ -43,15 +43,15 @@ namespace LogicReinc.BlendFarm.Agent
                     continue;
                 string message = line;
                 //Messages run side by side, so a long wait_for_job doesn't hold up a ping
-                Task task = Task.Run(async () =>
+                void Emit(string reply)
                 {
-                    string reply = await bridge.Forward(message);
-                    if (reply == null)
+                    if (string.IsNullOrWhiteSpace(reply))
                         return;
                     reply = reply.Replace("\r", "").Replace("\n", "");
                     lock (outputLock)
                         output.WriteLine(reply);
-                });
+                }
+                Task task = Task.Run(async () => Emit(await bridge.Forward(message, Emit)));
                 lock (pending)
                 {
                     pending.RemoveAll(x => x.IsCompleted);
@@ -81,26 +81,30 @@ namespace LogicReinc.BlendFarm.Agent
                 _offline = new McpProtocol(new OfflineToolHost(port), null, AgentTools.Instructions);
             }
 
-            public async Task<string> Forward(string message)
+            /// <summary>
+            /// Sends the message to BlendFarm and returns the reply. Messages streamed before the reply
+            /// (progress notifications) go to <paramref name="emit"/> as they arrive.
+            /// </summary>
+            public async Task<string> Forward(string message, Action<string> emit)
             {
                 string method = McpProtocol.PeekMethod(message);
-                //Only a tool call is worth starting BlendFarm for
-                bool mayLaunch = method == "tools/call";
+                //Only using a tool or reading data is worth starting BlendFarm for
+                bool mayLaunch = method == "tools/call" || method == "resources/read";
 
-                (bool reached, string reply) = await TryPost(message);
+                (bool reached, string reply) = await TryPost(message, emit);
                 if (reached)
                     return reply;
 
                 if (mayLaunch && _allowLaunch && await EnsureRunning())
                 {
-                    (reached, reply) = await TryPost(message);
+                    (reached, reply) = await TryPost(message, emit);
                     if (reached)
                         return reply;
                 }
                 return await _offline.HandleAsync(message);
             }
 
-            private async Task<(bool, string)> TryPost(string message)
+            private async Task<(bool, string)> TryPost(string message, Action<string> emit)
             {
                 try
                 {
@@ -109,10 +113,15 @@ namespace LogicReinc.BlendFarm.Agent
                     {
                         request.Headers.Accept.ParseAdd("application/json");
                         request.Headers.Accept.ParseAdd("text/event-stream");
-                        using (HttpResponseMessage response = await _http.SendAsync(request))
+                        using (HttpResponseMessage response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead))
                         {
                             if ((int)response.StatusCode == 202)
                                 return (true, null);
+                            if (response.IsSuccessStatusCode && response.Content.Headers.ContentType?.MediaType == "text/event-stream")
+                            {
+                                await ReadEvents(await response.Content.ReadAsStreamAsync(), emit);
+                                return (true, null);
+                            }
                             string body = await response.Content.ReadAsStringAsync();
                             if (!response.IsSuccessStatusCode)
                                 return (false, null);
@@ -127,6 +136,33 @@ namespace LogicReinc.BlendFarm.Agent
                 catch (TaskCanceledException)
                 {
                     return (false, null);
+                }
+            }
+
+            /// <summary>Passes on the data of every server-sent event, as it arrives</summary>
+            internal static async Task ReadEvents(Stream stream, Action<string> emit)
+            {
+                using (StreamReader reader = new StreamReader(stream, new UTF8Encoding(false)))
+                {
+                    StringBuilder data = new StringBuilder();
+                    string line;
+                    while ((line = await reader.ReadLineAsync()) != null)
+                    {
+                        if (line.Length == 0)
+                        {
+                            if (data.Length > 0)
+                                emit(data.ToString());
+                            data.Clear();
+                        }
+                        else if (line.StartsWith("data:"))
+                        {
+                            if (data.Length > 0)
+                                data.Append('\n');
+                            data.Append(line.Substring(line.StartsWith("data: ") ? 6 : 5));
+                        }
+                    }
+                    if (data.Length > 0)
+                        emit(data.ToString());
                 }
             }
 
@@ -237,11 +273,19 @@ namespace LogicReinc.BlendFarm.Agent
         }
 
         /// <summary>Answers for a BlendFarm that isn't running: the tool list, and a clear error for every call.</summary>
-        private class OfflineToolHost : IMcpToolHost
+        private class OfflineToolHost : IMcpToolHost, IMcpResourceHost
         {
             private readonly int _port;
             public OfflineToolHost(int port) { _port = port; }
             public IReadOnlyList<McpTool> Tools => AgentTools.Definitions;
+            public IReadOnlyList<McpResource> Resources => AgentTools.ResourceList;
+            public IReadOnlyList<McpResourceTemplate> ResourceTemplates => AgentTools.ResourceTemplateList;
+            public Task<(string Text, string MimeType)> ReadResourceAsync(string uri, CancellationToken token)
+            {
+                if (!AgentTools.IsKnownResource(uri))
+                    throw new McpResourceNotFoundException(uri);
+                throw new ToolArgumentException($"BlendFarm isn't running and couldn't be started (nothing answers on 127.0.0.1:{_port}).");
+            }
             public Task<McpToolResult> CallAsync(string name, JsonObject arguments, CancellationToken token)
             {
                 if (name == "get_status")
